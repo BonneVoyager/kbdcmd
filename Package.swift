@@ -39,6 +39,7 @@ let package = Package(
     .library(name: "Core", targets: ["Core"]),
     .executable(name: "kbdcmd", targets: ["Terminal"]),
     .executable(name: "kbdcmd-app", targets: ["Desktop"]),
+    .executable(name: "kbdcmd-agent", targets: ["AgentCLI"]),
   ],
   dependencies: [
     .package(url: "https://github.com/apple/swift-argument-parser", from: "1.3.0")
@@ -74,6 +75,15 @@ let package = Package(
       path: "Sources/Desktop",
       exclude: ["Resources"]
     ),
+    .target(name: "AgentKit"),
+    .target(name: "AgentMac", dependencies: ["AgentKit", "Core"]),
+    .executableTarget(
+      name: "AgentCLI",
+      dependencies: [
+        "AgentKit", "AgentMac", "Core",
+        .product(name: "ArgumentParser", package: "swift-argument-parser"),
+      ]
+    ),
     .executableTarget(
       name: "kbdcmd-meeting-replay",
       dependencies: [
@@ -90,6 +100,13 @@ let package = Package(
       name: "kbdcmd-tests",
       dependencies: ["Core"],
       path: "Tests/CoreTests",
+      swiftSettings: [.unsafeFlags(testingSearchFlags)],
+      linkerSettings: [.unsafeFlags(testingSearchFlags + testingRuntimeFlags)]
+    ),
+    .executableTarget(
+      name: "kbdcmd-agent-tests",
+      dependencies: ["AgentKit"],
+      path: "Tests/AgentTests",
       swiftSettings: [.unsafeFlags(testingSearchFlags)],
       linkerSettings: [.unsafeFlags(testingSearchFlags + testingRuntimeFlags)]
     ),

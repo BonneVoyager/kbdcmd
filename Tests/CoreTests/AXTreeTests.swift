@@ -34,6 +34,18 @@ struct AXTreeTests {
     #expect(budget.isIncomplete)
   }
 
+  @Test func anUnreadableProcessCannotProveACompleteControlSearch() {
+    let gone = AXUIElementCreateApplication(pid_t.max)
+    var budget = AXTree.Budget(limits: .init(
+      maxDepth: 2, maxNodes: 10, maxChildren: 3,
+      deadline: ContinuousClock.now.advanced(by: .seconds(10))))
+    let visited = budget.visit(gone, depth: 0)
+    #expect(visited)
+    let children = budget.children(of: gone, depth: 0)
+    #expect(children.isEmpty)
+    #expect(budget.isIncomplete)
+  }
+
   @Test func traversalStopsAtAnExpiredDeadlineOrAnExhaustedNodeLimit() {
     let tree = AXTree(root: AXUIElementCreateSystemWide())
     let now = ContinuousClock.now

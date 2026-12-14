@@ -1,0 +1,5 @@
+{
+  "app": "Safari",
+  "controls": [{"role":"button", "label":"New Tab", "enabled":true}, {"role":"textField", "enabled":true}],
+  "menus": [["File", "New Tab"], ["View", "Show Sidebar"]]
+}

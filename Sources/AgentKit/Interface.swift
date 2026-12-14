@@ -1,0 +1,197 @@
+import Foundation
+
+/// Choices are scoped to one observation. The planner gets symbols, never
+/// accessibility handles, UI strings, text to insert or arbitrary arguments.
+public enum UIAction: String, Sendable, Codable {
+  case activate = "activate_app"
+  case inspectMenus = "inspect_menus"
+  case pressFindButton = "press_find_button"
+  case pressButton = "press_button"
+  case typeSearch = "type_search"
+  case clickPageControl = "click_page_control"
+  case showFind = "show_find"
+  case showSidebar = "show_sidebar"
+  case hideSidebar = "hide_sidebar"
+  case newNote = "new_note"
+  case newDocument = "new_document"
+  case setNoteText = "set_note_text"
+  case setDocumentText = "set_document_text"
+  case openWebsite = "open_website"
+  case finish, stop
+
+  var requiredNextAction: UIAction? {
+    switch self {
+    case .newNote: .setNoteText
+    case .newDocument: .setDocumentText
+    default: nil
+    }
+  }
+}
+
+public enum UIFact: String, Sendable {
+  case closed, background, active
+  case findVisible, findHidden, findButton, findMenu
+  case sidebarVisible, sidebarHidden, menusInspected
+  case windowInspected, windowIncomplete, controlFound, controlMissing, controlDisabled, menuMatch
+  case uniqueEnabledButton
+  case pageInspected, emptySearchField, pageButton, pageLink
+  case localFolder, newNoteMenu, newDocumentMenu, newDocumentButton
+}
+
+public struct DecisionContext: Sendable {
+  public let goal: Route
+  public let app: String
+  public let facts: [UIFact]
+  public let options: [UIAction]
+  public let history: [UIAction]
+}
+
+public protocol StepPlanner {
+  @MainActor func nextStep(for context: DecisionContext) async throws -> UIAction
+}
+
+public enum AppActivity: String, Sendable {
+  case closed, background, active
+
+  var fact: UIFact {
+    switch self {
+    case .closed: .closed
+    case .background: .background
+    case .active: .active
+    }
+  }
+}
+
+/// One of the two supported reversible UI goals. An adapter may offer a
+/// button, a menu command, or both. The runtime binds these to the same goal.
+public enum ControlGoal: Equatable {
+  case find
+  case sidebar(Bool)
+
+  public var app: AgentApp {
+    switch self {
+    case .find: .textEdit
+    case .sidebar: .finder
+    }
+  }
+
+  var desiredVisibility: Bool {
+    switch self {
+    case .find: true
+    case .sidebar(let visible): visible
+    }
+  }
+
+  var menuAction: UIAction {
+    switch self {
+    case .find: .showFind
+    case .sidebar(let visible): visible ? .showSidebar : .hideSidebar
+    }
+  }
+
+  var result: String {
+    switch self {
+    case .find: "The TextEdit Find bar is visible."
+    case .sidebar(let visible): "The Finder sidebar is \(visible ? "visible" : "hidden")."
+    }
+  }
+}
+
+/// Only the adapter holds the original process, window and controls. A new
+/// observation invalidates the previous choices. A completed goal must still
+/// be true after the model returns.
+@MainActor public struct ObservedControl {
+  public let visible: Bool?
+  public let button: PreparedStep?
+  public let menu: PreparedStep?
+  public let verifyCurrent: @MainActor () throws -> Void
+
+  public init(visible: Bool?, button: PreparedStep? = nil, menu: PreparedStep? = nil,
+              verifyCurrent: @escaping @MainActor () throws -> Void) {
+    self.visible = visible
+    self.button = button
+    self.menu = menu
+    self.verifyCurrent = verifyCurrent
+  }
+
+  // An absent or disabled menu does not invalidate a freshly verified button.
+  // Ambiguity, a stale window or an incomplete traversal still stop the task.
+  package static func hiddenFind(button: PreparedStep?, includingMenus: Bool,
+                                 verifyCurrent: @escaping @MainActor () throws -> Void,
+                                 resolveMenu: () throws -> PreparedStep) throws -> ObservedControl {
+    let menu: PreparedStep?
+    do {
+      menu = try includingMenus ? resolveMenu() : nil
+    } catch let error as AgentError where error.status == .unsupported && button != nil {
+      menu = nil
+    }
+    return ObservedControl(visible: false, button: button, menu: menu, verifyCurrent: verifyCurrent)
+  }
+}
+
+/// Read-only output for the person running "Inspect <app>". This data is
+/// separate from DecisionContext. Text fields never supply labels or values.
+public struct InterfaceSummary {
+  public enum Window: String { case regular, dialog, none }
+
+  public struct Control: Decodable {
+    public enum Role: String, Decodable {
+      case button, toggle, menuButton, radioButton, slider, textField, searchField, editor, secureTextField
+    }
+
+    public let role: Role
+    public let label: String?
+    public let enabled: Bool?
+    public let focused: Bool?
+
+    public init(role: Role, label: String? = nil, enabled: Bool? = nil, focused: Bool = false) {
+      self.role = role
+      self.label = label
+      self.enabled = enabled
+      self.focused = focused
+    }
+
+    private var readableLabel: String? {
+      switch role {
+      case .button, .toggle, .menuButton, .radioButton: label
+      case .textField, .searchField, .editor, .secureTextField, .slider: nil
+      }
+    }
+
+    package func matches(_ title: String?) -> Bool {
+      guard role != .secureTextField else { return false }
+      guard let title else { return true }
+      return readableLabel?.menuLookupName == title.menuLookupName
+    }
+
+    var description: String {
+      var details = [role.rawValue]
+      if let label = readableLabel, !label.isEmpty {
+        let cleaned = label.components(separatedBy: .controlCharacters).joined(separator: " ")
+        details.append(String(cleaned.prefix(80)) + (cleaned.count > 80 ? "…" : ""))
+      }
+      if let enabled { details.append(enabled ? "enabled" : "disabled") }
+      if focused == true { details.append("focused") }
+      return details.joined(separator: " · ")
+    }
+  }
+
+  public static let limit = 32
+  public let activity: AppActivity
+  public let window: Window
+  public let controls: [Control]
+  public let truncated: Bool
+
+  public init(activity: AppActivity, window: Window, controls: [Control] = [], truncated: Bool = false) {
+    self.activity = activity
+    self.window = window
+    let visible = controls.filter { $0.role != .secureTextField }
+    self.controls = Array(visible.prefix(Self.limit))
+    self.truncated = truncated || visible.count > Self.limit
+  }
+
+  func outcome(for app: AgentApp) -> Outcome {
+    let title = "\(app.rawValue) · \(activity.rawValue) · \(window == .none ? "no window" : window.rawValue + " window")"
+    return Outcome(.success, title, partial: truncated, items: controls.map(\.description))
+  }
+}

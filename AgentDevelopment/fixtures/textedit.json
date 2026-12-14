@@ -1,0 +1,5 @@
+{
+  "app": "TextEdit",
+  "controls": [{"role":"editor", "enabled":true, "focused":true}],
+  "menus": [["File", "New"], ["Edit", "Find", "Find…"]]
+}

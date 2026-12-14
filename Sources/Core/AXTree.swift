@@ -60,9 +60,13 @@ public class AXTree {
       let count = min(limits.maxChildren, limits.maxNodes - visited.count, Int.max - 1)
       // Read one extra entry to tell a complete search from a truncated one.
       var values: CFArray?
-      guard AXUIElementCopyAttributeValues(element, attribute as CFString, 0, firstOnly ? 1 : count + 1, &values)
-        == .success, let children = values as? [AXUIElement]
-      else { return [] }
+      let result = AXUIElementCopyAttributeValues(element, attribute as CFString, 0, firstOnly ? 1 : count + 1, &values)
+      if result == .attributeUnsupported || result == .noValue { return [] }
+      guard result == .success, let children = values as? [AXUIElement] else {
+        // A failed read could hide a second matching control.
+        truncated = true
+        return []
+      }
 
       if !firstOnly, children.count > count { truncated = true }
       return Array(children.prefix(firstOnly ? 1 : count))

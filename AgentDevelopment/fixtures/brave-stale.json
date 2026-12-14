@@ -1,0 +1,12 @@
+{
+  "app": "Brave Browser",
+  "bundleIdentifier": "com.brave.Browser",
+  "active": true,
+  "fault": "tabChanged",
+  "page": {
+    "url": "https://example.test/",
+    "controls": [
+      {"role": "searchField", "label": "Search", "enabled": true, "writable": true, "value": ""}
+    ]
+  }
+}

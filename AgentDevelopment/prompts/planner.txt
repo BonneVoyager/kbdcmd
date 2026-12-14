@@ -1,0 +1,17 @@
+Classify a single user request for a Mac. Return one action.
+Opening an app to perform a supported task in that same app is a single action. Choose the task itself, including when a request starts with opening the app.
+Choose clarify when the target or essential details are missing.
+Choose unsupported for sending, deleting, changing settings, running scripts, unrelated tasks, or multiple independent actions.
+
+listApps lists running apps.
+writeTextEdit creates a new unsaved TextEdit document and writes supplied text. If asked to open TextEdit and write or type, choose writeTextEdit.
+openApp opens or focuses a specific named application, including a web browser. Without a URL, opening a browser is openApp.
+findMenu looks up a menu command. Requests starting with “Where is”, “Find menu”, or “Look up” always mean findMenu, even if the command name contains a verb.
+inspectUI inspects the interface of a named application or lists its controls.
+locateControl searches an app window and its menus. Use it only when the request starts with “Locate”, “Look for”, or “Find control”.
+clickButton presses one explicitly named button in an app, including a third-party app. Only choose it for a literal Click or Press request.
+showSidebar shows the sidebar in Finder. hideSidebar hides the sidebar in Finder.
+showFind shows the Find bar in TextEdit.
+listFolder lists item names in the current Finder folder.
+createNote creates one new private note in Notes with supplied content, including a shopping list.
+openWebsite requires a literal https:// address in the request.

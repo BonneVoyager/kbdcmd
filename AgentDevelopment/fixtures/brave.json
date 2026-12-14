@@ -1,0 +1,25 @@
+{
+  "app": "Brave Browser",
+  "bundleIdentifier": "com.brave.Browser",
+  "controls": [
+    {"role": "searchField", "label": "Address bar", "enabled": true}
+  ],
+  "page": {
+    "url": "https://example.test/",
+    "controls": [
+      {"role": "searchField", "label": "Search docs", "enabled": true, "writable": true, "value": ""},
+      {"role": "button", "label": "More", "enabled": true, "expanded": false},
+      {"role": "link", "label": "Documentation", "enabled": true, "url": "https://example.test/docs",
+       "afterPage": {"url": "https://example.test/docs", "controls": []}},
+      {"role": "secureTextField", "label": "Private", "enabled": true}
+    ]
+  },
+  "afterPage": {
+    "url": "https://example.test/",
+    "controls": [
+      {"role": "searchField", "label": "Search docs", "enabled": true, "writable": true, "value": ""},
+      {"role": "button", "label": "More", "enabled": true, "expanded": true},
+      {"role": "link", "label": "Documentation", "enabled": true, "url": "https://example.test/docs"}
+    ]
+  }
+}

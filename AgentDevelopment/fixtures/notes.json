@@ -1,0 +1,11 @@
+{
+  "app": "Notes",
+  "folder": "Agent sandbox",
+  "controls": [
+    {"role":"button", "label":"New Note", "enabled":true},
+    {"role":"searchField", "enabled":true},
+    {"role":"editor", "enabled":true, "focused":true}
+  ],
+  "localNotes": true,
+  "menus": [["File", "New Note"], ["Edit", "Find", "Find…"]]
+}

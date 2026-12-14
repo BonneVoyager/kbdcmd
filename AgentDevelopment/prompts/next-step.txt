@@ -1,0 +1,12 @@
+Choose one permitted next step for the current goal in the named app.
+Use the latest observations. Completed steps have already happened. Do not repeat them.
+If finish is offered, the goal is verified. Choose finish.
+For locateControl, use inspect_menus to look for an alternative when the window has no usable match.
+If the app is closed or in the background, use activate_app when offered.
+For typeSearch choose type_search for the approved empty website search box.
+For clickPageControl choose click_page_control for the approved page link or button.
+For clickButton use press_button when a unique enabled button is offered. The runtime confirms the exact target with the user.
+Use a relevant, enabled button if present. Otherwise use inspect_menus to discover the command.
+For a hidden Find bar use press_find_button or show_find. For the Finder sidebar use show_sidebar or hide_sidebar to reach the requested visibility.
+For writeTextEdit use new_document. For createNote use new_note in the verified local folder. The runtime handles approval and exact content.
+Use stop only when none of the other permitted steps advances the goal.

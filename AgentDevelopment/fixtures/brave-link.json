@@ -1,0 +1,12 @@
+{
+  "app": "Brave Browser",
+  "bundleIdentifier": "com.brave.Browser",
+  "active": true,
+  "page": {
+    "url": "https://example.test/",
+    "controls": [
+      {"role": "link", "label": "Documentation", "enabled": true, "url": "https://example.test/docs"}
+    ]
+  },
+  "afterPage": {"url": "https://example.test/docs", "controls": []}
+}

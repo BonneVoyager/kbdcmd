@@ -45,6 +45,25 @@ If Kbdcmd stops responding, hold <kbd>right command</kbd> and <kbd>/</kbd>, then
 
 Open **Settings…** from the Kbdcmd menu bar icon. Under **General**, turn on **Launch at login** to start Kbdcmd automatically when you sign in. If macOS asks for approval, go to **System Settings → General → Login Items**. This section also lets you include minimized windows and windows from other Spaces when cycling.
 
+## Experimental Mac agent
+
+The [agent development guide](AgentDevelopment/README.md) covers a separate local Swift CLI. Start with a simulation that leaves your apps untouched.
+
+```sh
+make agent
+.build/debug/kbdcmd-agent --fixture notes "Inspect Notes"
+.build/debug/kbdcmd-agent --fixture textedit --trace "Show Find in TextEdit"
+.build/debug/kbdcmd-agent --fixture textedit-visible --trace "Show Find in TextEdit"
+.build/debug/kbdcmd-agent --fixture chatgpt --trace 'Click "New Chat" in ChatGPT'
+.build/debug/kbdcmd-agent --fixture brave --trace 'Type "kbdcmd" into the search box in Brave'
+```
+
+Add `--planner apple` to let Apple Intelligence choose the next step from the observed controls. Run `make agent-test` for the isolated Swift tests and `make agent-smoke` for the simulated tasks. Edit the prompts, fixtures or scenarios and rerun the executable directly. These files are read at runtime.
+
+For installed third-party apps, start with `List apps` and `Inspect <app>` to see exposed controls. The agent can press one named native button after interactive approval. [Review the live test instructions](AgentDevelopment/README.md#press-a-button-in-another-app) before trying this on your Mac.
+
+Use `Inspect page in Brave` to list search boxes, buttons and links on the active HTTPS page. [Brave page commands](AgentDevelopment/README.md#use-a-website-in-brave) require approval before entering text, pressing a control or opening an address. Filling a search box leaves Enter to you. Some sites send suggestions as soon as the text changes.
+
 ## Dictation
 
 Kbdcmd recognizes speech on this Mac. **Dictation** defaults to Parakeet TDT v3 and **Live Transcribe** defaults to Cohere Transcribe 2 Nano in Verbatim mode. Choose each model independently under **Settings → Speech models**. A recording keeps its recognizer through pause, resume, and the final pass. If both features use the same model, Kbdcmd shares the downloaded files and reuses the loaded model when the language and compute settings match.

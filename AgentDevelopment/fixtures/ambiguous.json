@@ -1,0 +1,4 @@
+{
+  "app": "TextEdit",
+  "menus": [["Edit", "Find"], ["Tools", "Find"]]
+}

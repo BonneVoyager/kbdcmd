@@ -1,0 +1,6 @@
+{
+  "app": "Finder",
+  "active": true,
+  "menus": [["View", "Show Sidebar"]],
+  "fault": "noEffect"
+}

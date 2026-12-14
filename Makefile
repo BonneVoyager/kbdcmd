@@ -1,7 +1,23 @@
 .PHONY: build build-cli install setup setup-regrant update clean reset-permissions signing-cert
+.PHONY: agent agent-check agent-test agent-smoke agent-install
 
 build:
 	./bundle.sh
+
+agent:
+	swift build --product kbdcmd-agent
+
+agent-check:
+	swift build --target AgentKit
+
+agent-test:
+	swift run kbdcmd-agent-tests
+
+agent-smoke: agent
+	.build/debug/kbdcmd-agent --scenarios AgentDevelopment/scenarios/tasks.json --planner rules
+
+agent-install: agent
+	./scripts/install-agent.sh
 
 signing-cert:
 	./make-signing-cert.sh

@@ -1,0 +1,7 @@
+{
+  "app": "TextEdit",
+  "running": false,
+  "dialog": true,
+  "documents": ["Previous draft", ""],
+  "controls": [{"role":"button", "label":"New Document", "enabled":true}]
+}

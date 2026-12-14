@@ -1,0 +1,5 @@
+{
+  "app": "Finder",
+  "active": true,
+  "menus": [["View", "Hide Sidebar"]]
+}

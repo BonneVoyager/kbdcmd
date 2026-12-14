@@ -1,0 +1,11 @@
+{
+  "app": "Example Player",
+  "bundleIdentifier": "org.example.Player",
+  "active": true,
+  "controls": [
+    {"role":"button", "label":"Play", "enabled":true},
+    {"role":"button", "label":"More", "enabled":false},
+    {"role":"button", "label":"More", "enabled":true}
+  ],
+  "afterPress": [{"role":"button", "label":"Pause", "enabled":true}]
+}

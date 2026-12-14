@@ -1,0 +1,6 @@
+{
+  "app": "TextEdit",
+  "active": true,
+  "findVisible": true,
+  "controls": [{"role":"editor", "enabled":true}]
+}

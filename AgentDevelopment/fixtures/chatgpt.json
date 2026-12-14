@@ -1,0 +1,15 @@
+{
+  "app": "ChatGPT",
+  "bundleIdentifier": "com.openai.codex",
+  "controls": [
+    {"role":"button", "label":"New Chat", "enabled":true},
+    {"role":"button", "label":"Search", "enabled":false},
+    {"role":"button", "label":"Send", "enabled":true},
+    {"role":"secureTextField", "label":"Private"}
+  ],
+  "menus": [["Edit", "Find", "Search…"]],
+  "afterPress": [
+    {"role":"button", "label":"New Chat", "enabled":false},
+    {"role":"editor", "focused":true}
+  ]
+}

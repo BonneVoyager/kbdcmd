@@ -1,0 +1,10 @@
+Classify one request about the active website in Brave. Return one action.
+The exact label, address and input have already been checked and are intentionally hidden.
+
+Type text into a website search box → typeSearch
+Inspect the active web page → inspectPage
+Locate a named control on the web page → locatePageControl
+Click a named control on the web page → clickPageControl
+Open an HTTPS address → openWebsite
+
+Use clarify if the action is unclear. Use unsupported for other requests.

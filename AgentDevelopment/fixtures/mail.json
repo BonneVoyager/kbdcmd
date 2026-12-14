@@ -1,0 +1,9 @@
+{
+  "app": "Mail",
+  "controls": [
+    {"role":"button", "label":"New Message", "enabled":true},
+    {"role":"button", "label":"Move to Inbox", "enabled":false},
+    {"role":"searchField", "enabled":true}
+  ],
+  "menus": [["Mailbox", "Get All New Mail"], ["Message", "Move to Inbox"]]
+}

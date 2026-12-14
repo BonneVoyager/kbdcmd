@@ -1,0 +1,122 @@
+import Foundation
+
+/// The planner never receives a handle to the computer or to an individual step.
+@MainActor public protocol Computer: AnyObject {
+  func checkTarget(_ app: AgentApp) throws
+  func requireAccessibility() throws
+  func runningApps() throws -> [AgentApp]
+  func activity(of app: AgentApp) throws -> AppActivity
+  func inspect(_ app: AgentApp, matching title: String?) throws -> InterfaceSummary
+  func inspectPage(_ app: AgentApp, matching title: String?) throws -> PageSummary
+  func observeControl(_ goal: ControlGoal, includingMenus: Bool) throws -> ObservedControl
+  func menuPaths(in app: AgentApp, matching title: String) throws -> [String]
+  func currentFolder() throws -> Folder
+  func prepare(_ change: Change) throws -> PreparedStep
+  func waitForChange() async throws
+}
+
+public struct Folder {
+  public let name: String
+  public let items: [String]
+  public let truncated: Bool
+
+  public init(name: String, items: [String], truncated: Bool = false) {
+    self.name = name
+    self.items = Array(items.prefix(100))
+    self.truncated = truncated || items.count > self.items.count
+  }
+}
+
+public enum Change: Equatable {
+  case activate(AgentApp)
+  case showFind
+  case pressFindButton
+  case pressButton(AgentApp, String)
+  case setSidebar(Bool)
+  case newNote(String)
+  case newTextDocument(String)
+  case navigate(URL, browser: AgentApp = .safari)
+  case web(AgentApp, PageAction)
+}
+
+/// A new editor must belong to the single new window. A startup panel may
+/// disappear when New Document is pressed, but existing documents must remain.
+package struct NewDocumentWindows<Window: Hashable> {
+  private let original: Set<Window>
+  private let retained: Set<Window>
+
+  package init(_ windows: Set<Window>, dismissing panel: Window? = nil) {
+    original = windows
+    retained = panel.map { windows.subtracting([$0]) } ?? windows
+  }
+
+  package func created(in windows: Set<Window>) throws -> Window? {
+    guard retained.isSubset(of: windows) else { throw AgentError.stale }
+    let additions = windows.subtracting(original)
+    guard additions.count <= 1 else {
+      throw AgentError(.ambiguousTarget, "Multiple windows opened. No editor was selected.")
+    }
+    return additions.first
+  }
+}
+
+package extension String {
+  var menuLookupName: String {
+    trimmingCharacters(in: CharacterSet(charactersIn: ".… ")).lowercased()
+  }
+}
+
+package extension URL {
+  /// Safari can display the root slash or omit the standard HTTPS port.
+  /// Preserve the exact path, query and fragment to avoid accepting a redirect.
+  var normalizedWebAddress: String? {
+    guard var parts = URLComponents(url: self, resolvingAgainstBaseURL: false),
+          parts.scheme?.lowercased() == "https", let host = parts.host, !host.isEmpty,
+          parts.user == nil, parts.password == nil, parts.port == nil || parts.port == 443
+    else { return nil }
+    parts.scheme = "https"
+    parts.host = host.lowercased()
+    parts.port = nil
+    if parts.path.isEmpty { parts.path = "/" }
+    return parts.string
+  }
+
+  func matchesWebAddress(_ observed: URL) -> Bool {
+    guard let expected = normalizedWebAddress else { return false }
+    return expected == observed.normalizedWebAddress
+  }
+}
+
+/// A reference is a one-use capability held by the adapter. It captures the actual
+/// process, window and control for this observation, never a path of tree indexes.
+@MainActor public final class PreparedStep {
+  public enum Check {
+    case pending
+    case verified
+    case next(PreparedStep)
+  }
+
+  public let target: String
+  public let source: UIFact?
+  private var execute: (@MainActor () throws -> Void)?
+  private let check: @MainActor () throws -> Check
+
+  public init(target: String, source: UIFact? = nil, execute: @escaping @MainActor () throws -> Void,
+              check: @escaping @MainActor () throws -> Check) {
+    self.target = target
+    self.source = source
+    self.execute = execute
+    self.check = check
+  }
+
+  public func perform() throws {
+    guard let execute else { throw AgentError.stale }
+    self.execute = nil
+    try execute()
+  }
+
+  public func verify() throws -> Check {
+    guard execute == nil else { throw AgentError.stale }
+    return try check()
+  }
+}

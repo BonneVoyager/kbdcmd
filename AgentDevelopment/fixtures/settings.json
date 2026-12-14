@@ -1,0 +1,9 @@
+{
+  "app": "System Settings",
+  "controls": [
+    {"role":"button", "label":"Back", "enabled":true},
+    {"role":"searchField", "enabled":true},
+    {"role":"secureTextField", "label":"Do not show this field"}
+  ],
+  "menus": [["View", "Accessibility"], ["View", "General"]]
+}

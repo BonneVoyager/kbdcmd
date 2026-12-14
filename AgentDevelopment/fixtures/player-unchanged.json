@@ -1,0 +1,6 @@
+{
+  "app": "Example Player",
+  "bundleIdentifier": "org.example.Player",
+  "active": true,
+  "controls": [{"role":"button", "label":"Play", "enabled":true}]
+}
