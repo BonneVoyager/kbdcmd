@@ -18,7 +18,7 @@ agent-smoke: agent
 	.build/debug/kbdcmd-agent --scenarios AgentDevelopment/scenarios/universal.json --planner rules
 
 agent-smoke-apple: agent
-	@set -e; for suite in tasks universal planning language variations; do \
+	@set -e; for suite in tasks universal planning language variations outcomes; do \
 		echo "Apple planner · $$suite"; \
 		.build/debug/kbdcmd-agent --planner apple --scenarios "AgentDevelopment/scenarios/$$suite.json"; \
 	done

@@ -26,6 +26,24 @@ extension Planner {
     var pending = clauses[...]
     while let raw = pending.popFirst() {
       let clause = goalText(raw)
+      if clause.matches(#"(?:please )?read (?:it|that field|the same field)(?: back)?"#) {
+        guard let last = steps.last, last.route == .typeText, let app = last.targetApp else {
+          throw AgentError(.ambiguousTarget, "Name the field or refer to the field just filled.")
+        }
+        let next = DesiredControl(app: app, request: clause, hint: "previous field",
+                                  operation: .read, usesPrevious: true)
+        steps.append(.native(app, .adaptive(next)))
+        continue
+      }
+      if let state = clause.fields(#"(?:please )?(?:turn|switch|set) (?:it|that switch) (?:to )?(on|off)"#)?.first {
+        guard let last = steps.last, last.route == .toggle, let app = last.targetApp else {
+          throw AgentError(.ambiguousTarget, "Name the switch or refer to the immediately preceding switch.")
+        }
+        let next = DesiredControl(app: app, request: clause, hint: "previous switch",
+                                  operation: .toggle(state.lowercased() == "on"), usesPrevious: true)
+        steps.append(.native(app, .adaptive(next)))
+        continue
+      }
       if let destination = ResultDestination.parse(clause) {
         guard let source = steps.lastIndex(where: \.returnsItems) else { throw missingSource }
         steps.append(.useResults(from: source, in: destination))
@@ -59,13 +77,21 @@ extension Planner {
   private static func expandLaunchList(_ clause: String, apps: [AgentApp]) throws -> [String] {
     guard let list = clause.fields(#"(?:please )?(?:open|launch|activate) (.+ and .+?)[.!?]?"#)?.first,
           try parse(clause, additionalApps: apps) == nil else { return [clause] }
-    let names = list.lowercased().components(separatedBy: " and ")
-    guard names.count <= maximumGoals else { throw invalidGoalCount }
-    return try names.map { name in
+    var launches: [String] = []
+    var rest = list
+    while true {
+      guard launches.count < maximumGoals else { throw invalidGoalCount }
+      let separator = rest.range(of: " and ", options: .caseInsensitive)
+      let name = String(rest[..<(separator?.lowerBound ?? rest.endIndex)])
       guard let app = try AgentApp.resolve(name, additionalApps: apps) else {
-        throw AgentError(.unsupported, "Name each app exactly or use “then” between different tasks.")
+        // After a known app the remainder may be an outcome, not another
+        // app. Plan it in full before opening anything. Preserve literals.
+        guard !launches.isEmpty else { throw AgentError(.unsupported, "Name the app to open.") }
+        return launches + [rest]
       }
-      return "Open " + (app.isThirdParty ? app.identifier : app.rawValue)
+      launches.append("Open " + (app.isThirdParty ? app.identifier : app.rawValue))
+      guard let separator else { return launches }
+      rest = String(rest[separator.upperBound...])
     }
   }
 
@@ -245,6 +271,7 @@ extension Command {
   var returnsItems: Bool {
     switch self {
     case .listApps, .listFolder, .inspectUI, .inspectPage, .locateControl, .findMenu, .listMenus, .native(_, .read): true
+    case .native(_, .adaptive(let goal)): goal.prototype.route == .readText
     default: false
     }
   }

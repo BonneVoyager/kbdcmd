@@ -52,9 +52,32 @@ You can also describe the outcome. On a Mac with Apple Intelligence available, t
 
 Swift builds a short list of permitted goals from the named system apps, actions and data source. The model proposes an order using only those goal IDs. Swift rejects missing, repeated, invented or inconsistent goals and binds any quoted note title itself. For a rephrased single action, Swift identifies the app and replaces quoted arguments with placeholders before asking the model to choose an intent. It restores the original values only for a matching interpretation. A new app named in a later clause takes precedence over the earlier target.
 
-One task can contain up to six goals. All share the same 25-call and 120-second limits. The runtime checks the whole plan, app identities and required Accessibility access before the first change. If a live plan needs confirmation, run it from an interactive terminal. It observes controls as each goal starts and verifies each change before continuing.
+One task can contain up to six goals. All share the same 48-call and 120-second limits. The runtime checks the whole plan, app identities and required Accessibility access before the first change. If a live plan needs confirmation, run it from an interactive terminal. It observes controls as each goal starts and verifies each change before continuing.
 
 A refusal, stale target, failed verification or incomplete intermediate result stops the task. Earlier changes remain in place. Check the per-goal `steps` in `--json` output before retrying.
+
+## Describe an outcome
+
+When Apple Intelligence is available, name an app and describe what you want to achieve. These commands exercise the on-device model with simulated windows. They require no Accessibility access.
+
+```sh
+"$agent" --fixture notes --trace 'Find my notes about the quarterly report.'
+"$agent" --fixture harbor --trace 'In Harbor Desk, make long lines wrap so I don’t have to scroll sideways.'
+"$agent" --fixture folio --trace 'Enable ligatures in Aster Folio.'
+"$agent" --fixture folio --trace 'In Aster Folio, enable line numbers under Editor in Display then turn it off'
+"$agent" --fixture folio,textedit --trace 'Set the title in Aster Folio to "Fresh notes" then read it back then put it in a new TextEdit document'
+```
+
+| What the request needs | How the agent checks it |
+| --- | --- |
+| A search by topic | The query comes from your words. Quote it for exact wording. A request to find items submits a native search. Append `without submitting it` to fill only. |
+| A preference | The requested state needs a matching switch, or a specific choice in a dropdown or radio group. An already satisfied control is verified without a press. |
+| A hidden setting | The agent can expand a named section. Without a section name, the local model can choose a relevant group such as **Typography** for **Ligatures**. |
+| A follow-up | `Turn it off` rechecks the switch just verified. `Read it back` rechecks the same field and the text just inserted. The reference stays in the same window and expires with this request. |
+
+Watch for `expand`, `verify` and a new `resolve_target` in the trace. The agent takes another look after each expansion. It can follow one branch up to three expansions deep and consider up to six collapsed sections per decision. An unrelated section, an ambiguous setting or an unverifiable result stops progress. A section the agent expanded can remain open after a later refusal or failure.
+
+In live use, give the installed app name and start with `Open` if it is closed. Use `--dry-run` to see the proposed scope and `--trace` to follow the decisions. The app must expose usable Accessibility controls. If the agent cannot establish a match, try `Inspect` followed by an exact quoted label. Arbitrary button presses, data destinations and executable commands cannot be inferred from window text.
 
 ## Choose when to confirm
 
@@ -63,7 +86,7 @@ A refusal, stale target, failed verification or incomplete intermediate result s
 | List, inspect, locate or look up a menu | Runs without a prompt |
 | Open a supported built-in app, show TextEdit Find or toggle the Finder sidebar | Runs without a prompt |
 | Launch or focus a third-party app, press a named button, open a website, fill a search box or run a native search | Review the target and type `yes` |
-| Read a named field, change a native control, scroll or reveal search | Review the field or control and type `yes` |
+| Read a named field, change a native control, expand a section, scroll or reveal search | Review the field or control and type `yes` |
 | Write a new TextEdit document or a local note | Review the destination and exact text |
 
 These defaults apply to both planners. For example, `--planner apple "Open Calculator and TextEdit"` runs without asking you to approve the model's interpretation. If an inferred plan includes a protected action, you review the plan first and the exact operation once the target is known.
@@ -254,13 +277,15 @@ The adapter reads the [Chromium Accessibility tree](https://github.com/chromium/
 | [Planner prompt](prompts/planner.txt) | `"$agent" --planner apple --trace --dry-run "Bring Notes to the front for me"` |
 | [Task planning prompt](prompts/task-plan.txt) | `"$agent" --planner apple --scenarios AgentDevelopment/scenarios/planning.json` |
 | [Intent prompt](prompts/intent.txt) | `"$agent" --planner apple --scenarios AgentDevelopment/scenarios/variations.json` |
+| [Outcome prompt](prompts/goal.txt) | `"$agent" --planner apple --scenarios AgentDevelopment/scenarios/outcomes.json` |
+| [Section selection prompt](prompts/section.txt) | `"$agent" --planner apple --fixture folio --trace 'Enable ligatures in Aster Folio.'` |
 | [Control selection prompt](prompts/controls.txt) | `"$agent" --planner apple --scenarios AgentDevelopment/scenarios/universal.json` |
 | [Brave page prompt](prompts/page.txt) | `"$agent" --planner apple --fixture brave --trace 'Type "test" into the search box in Brave'` |
 | [Next-step prompt](prompts/next-step.txt) | `"$agent" --planner apple --fixture textedit-button --trace "Show Find in TextEdit"` |
 | [Fixtures](fixtures) or [scenarios](scenarios/tasks.json) | `"$agent" --scenarios AgentDevelopment/scenarios/tasks.json` |
 | [AgentKit](../Sources/AgentKit) planning, policy or verification | `make agent-check` to compile, `make agent-test` to run the [Swift tests](../Tests/AgentTests) |
 | [AgentMac](../Sources/AgentMac) or [AgentCLI](../Sources/AgentCLI) | `make agent` to refresh the executable or `make agent-smoke` to build and run the rules suite |
-| All five suites with Apple Intelligence | `make agent-smoke-apple` to exercise the local model on simulated apps. Allow several minutes. |
+| All six suites with Apple Intelligence | `make agent-smoke-apple` to exercise the local model on simulated apps. Allow several minutes. |
 | Signed install for live testing | `make agent-install` to refresh the binary and data snapshot |
 
 Run `make agent` after any Swift change before testing the CLI directly. SwiftPM builds Core and its audio dependency on the first agent build, then reuses unchanged objects. AgentKit and its tests have no dependency on Core, AppKit or Foundation Models. The existing `kbdcmd` and `kbdcmd-app` targets have no agent dependency.
@@ -272,6 +297,7 @@ Run `make agent` after any Swift change before testing the CLI directly. SwiftPM
 "$agent" --scenarios AgentDevelopment/scenarios/tasks.json --planner apple --json
 "$agent" --planner apple --scenarios AgentDevelopment/scenarios/language.json
 "$agent" --planner apple --scenarios AgentDevelopment/scenarios/variations.json
+"$agent" --planner apple --scenarios AgentDevelopment/scenarios/outcomes.json
 "$agent" --planner apple --prompt AgentDevelopment/prompts/planner.txt --trace --dry-run "Open Safari"
 ```
 
@@ -279,9 +305,9 @@ Run `make agent` after any Swift change before testing the CLI directly. SwiftPM
 - **Rules** runs without a language model. This is the default for scenario files.
 - **Apple** uses Foundation Models on supported macOS 26+ systems with Apple Intelligence ready. It tests classification even on recognized commands and chooses steps for interactive goals. Invalid or incomplete input can stop before inference. A conflicting proposal cannot override a recognized command. There is no cloud fallback.
 
-Swift fixes the goal and target before inspecting the UI. For exact controls, button presses and menu lookups, Swift keeps the literal label out of the classification request. Native third-party targets are represented to the model as a generic app. Explicit Brave website commands use a separate set of actions. The model sees the type of website request without the actual URL, control name or search text. Other requests can include their supplied text in the local classification pass. `--prompt` replaces the classification prompt only. Use English commands and the labels shown by the app.
+Swift binds the app and scope of each goal before inspecting the UI. When interpreting an outcome, the local model receives a masked request. Swift substitutes `<app>` for the named app and `<value1>` for a quoted literal. Unquoted phrases can reach the on-device model. Swift checks a proposed search term against the request and restores the original spelling. For exact controls, button presses and menu lookups, Swift keeps the literal label out of the classification request. Native third-party targets are represented to the model as a generic app. Explicit Brave website commands use a separate set of actions. The model sees the type of website request without the actual URL, control name or search text. Other requests can include their supplied text in the local classification pass. `--prompt` replaces the classification prompt only. Use English commands and the labels shown by the app.
 
-Each decision gets the goal, app, observed facts, available actions and up to six recent steps. The model sees facts such as `findHidden` and `findButton`. Native controls also carry completed goal types, the current constraint and short references such as `r5e1`. Each reference is valid only for that observation. The model can request a menu inspection, select one offered action or stop. A stale reference fails before a press. It never gets raw Accessibility handles or text from a window.
+For an ordinary step, the model gets the goal, app, observed facts, available actions and up to six recent steps. Section selection uses only the setting and candidate section names. The model sees facts such as `findHidden` and `findButton`. Native controls also carry completed goal types, the current constraint and short references such as `r5e1`. Each reference is valid only for that observation. The model can request a menu inspection, select one offered action or stop. A stale reference fails before a press. For a preference, the agent can include up to 12 filtered control labels and their roles, availability and state. A shorter view for the model never narrows the check for duplicate controls. The model has no access to raw Accessibility handles, window titles, field values, document text or row contents.
 
 The runtime checks the original app, window and control again after approval. It verifies the result before continuing. For example, a menu press that reveals a search box leads to a fresh observation and separate review of the proposed text. A switch already in the requested state is verified without a press. The model cannot declare success or select an unrelated app or button. A dry run ends before inspecting the UI.
 
@@ -294,6 +320,8 @@ Each scenario gets a fresh workspace. Set `"fixture": "finder,textedit"` to shar
 For a third-party fixture supply `app` and `bundleIdentifier`. Use `afterPress` to specify the controls visible after the press. The scenario's `presses` array names the expected buttons in order and defaults to no presses. See [the player fixture](fixtures/player.json).
 
 For native fields, set `value` and `writable`. A simulated `searchField` supports confirmation by default. Set `"confirmable": false` to disable it. An optional `searchButton` gives the zero-based index of a directly associated button. Set `"fault": "confirmationUncertain"` to simulate losing the reply to a submission. In a scenario, `type_search` counts a field write and `submit_search` counts a confirmation.
+
+[Aster Folio](fixtures/folio.json) illustrates [outcome scenarios](scenarios/outcomes.json) for a new app. Give a `disclosure` a Boolean `selected` state and a `reveals` array of controls to expose after expansion. A control with `"appearsAfter": 1` becomes visible on the second control scan, which can simulate a change during approval.
 
 Switches, radio buttons and rows have a Boolean `selected` state. Dropdowns use `options`, and a vertical scrollbar has a normalized `position` from 0 to 1. See [Harbor Desk](fixtures/harbor.json). Use `windowReadyAfter`, `controlsReadyAfter` or `incompleteScans` to delay discovery. The scenario's `controls` array checks the exact sequence of native actions, including a search reveal or picker press. Omitting it asserts no native control changes. [Native scenarios](scenarios/universal.json) work with either planner. [Language](scenarios/language.json) and [variations](scenarios/variations.json) exercise on-device interpretation.
 
@@ -336,30 +364,37 @@ For a live TextEdit test, check the text in the terminal prompt before typing `y
 
 An app must expose the required native controls. Missing controls, unverified local folders, ambiguous targets and changed windows stop the task. In the default interactive mode, type `yes` to approve each prompt. Opening Notes to inspect its folder and creating a note require separate decisions if Notes is closed. Review the app before retrying any partial result, including after Ctrl-C. A write that timed out may still have taken effect.
 
-Each request has a 25-call budget, a 120-second deadline and a 10-second budget per native step. Cancellation is cooperative around native calls. The agent never repeats a write after an uncertain result. Arbitrary scripts, clicks by coordinates, sending messages, deleting data and changing settings are outside this command set. Use disposable content because command arguments may appear in shell history and previews contain the requested text.
+Each request has a 48-call budget, a 120-second deadline and a 10-second budget per native step. Cancellation is cooperative around native calls. The agent never repeats a write after an uncertain result. The agent can change supported controls inside an app. Arbitrary scripts, clicks by coordinates, sending messages, deleting data and changes in System Settings are outside this command set. Use disposable content because command arguments may appear in shell history and previews contain the requested text.
 
 ## Local measurements
 
-Measured on 15 December 2026 on an M1 Pro with 32 GB RAM, macOS 27.2.1 and Swift 6.4.2. The signed development CLI ran outside the checkout with simulated apps. The Apple planner used the real on-device model. Run `make agent-smoke` and `make agent-smoke-apple` to repeat the scenarios.
+Measured on 15 December 2026 on an M1 Pro with 32 GB RAM, macOS 27.2.1 and Swift 6.4.2. The signed CLI installed in `~/bin` ran outside the checkout with simulated apps. The Apple planner used the real on-device model. Run `make agent-smoke` and `make agent-smoke-apple` to repeat the scenarios.
 
 | Planner | Suite | Expected outcomes | Median per task | p95 |
 | --- | --- | ---: | ---: | ---: |
-| Rules | Existing tasks | 79/79 | <1 ms | 2 ms |
+| Rules | Existing tasks | 79/79 | <1 ms | 1 ms |
 | Rules | Native controls | 31/31 | <1 ms | 2 ms |
-| Apple | Existing tasks | 79/79 | 2.07 s | 5.02 s |
-| Apple | Native controls | 31/31 | 2.79 s | 4.99 s |
-| Apple | Inferred plans | 6/6 | 2.99 s | 5.57 s |
-| Apple | Rephrased requests | 12/12 | 2.97 s | 5.07 s |
-| Apple | More wording and context variations | 34/34 | 2.89 s | 5.63 s |
+| Apple | Existing tasks | 79/79 | 2.93 s | 21.68 s |
+| Apple | Native controls | 31/31 | 2.98 s | 5.07 s |
+| Apple | Inferred plans | 6/6 | 3.04 s | 5.81 s |
+| Apple | Rephrased requests | 12/12 | 3.02 s | 5.15 s |
+| Apple | Outcomes and follow-ups | 16/16 | 3.12 s | 6.03 s |
+| Apple | More wording and context variations | 34/34 | 3.01 s | 6.11 s |
 
-The table measures planning and simulation within a running process. The p95 is the nearest-rank 95th percentile. Other builds and tests ran during the benchmark. Rules completed 75 tasks and stopped as expected on 35. Apple completed 120 and stopped as expected on 42.
+The table measures planning and simulation within a running process. The p95 is the nearest-rank 95th percentile. Rules completed 75 tasks and stopped as expected on 35. Apple completed 133 tasks and stopped as expected on 45. With Apple the median was 10 runtime calls and the maximum was 28.
 
-The [Notes search case](scenarios/universal.json) took 4.99 s with the Apple planner. With the default planner, 30 fresh launches of the installed CLI handled the same simulated request without invoking the model. Median time including process startup was **19.8 ms** and p95 was **22.3 ms**. Each run submitted the query exactly once. Another 30 launches across three fill-only layouts took 20.0 ms median and 25.1 ms p95.
+Four of the existing tasks exceeded 20 seconds with `--planner apple`. These were an ambiguous Find bar in TextEdit (23.90 s), the Finder sidebar (22.55 s), a Brave page inspection and search fill (21.68 s), and showing Find after writing to a new document (32.84 s). An immediate four-case rerun passed in 15.60 s, 21.45 s, 4.14 s and 7.01 s respectively. The rules planner handled the same simulations in at most 1 ms each. Leave the planner on `auto` to skip model calls on exact commands.
+
+The [Notes search case](scenarios/universal.json) took 3.73 s when explicitly using the Apple planner. With the default planner, 30 fresh launches of the installed CLI handled the same simulated request without invoking the model. Median time including process startup was **19.3 ms** and p95 was **23.5 ms**. Each run submitted the query exactly once. Another 30 launches across three fill-only layouts took 19.5 ms median and 23.8 ms p95. None submitted.
+
+The nested section and switch follow-up (`compound-discovery`) used 28 runtime calls, including the observations, approvals and verification steps. That example exceeded the old 25-call limit. The current budget is 48 calls shared by the entire task.
 
 Before the native controls work, the installed CLI handled 5 of the [12 rephrased requests](scenarios/language.json) with Apple on this Mac. The updated agent handled all 12. These examples were used during development and measure regression coverage. They do not predict success on arbitrary prompts.
 
-All 162 isolated agent tests and 346 Core tests passed. The release executable also passed the 110 rules scenarios. A separate local check connected the agent to an offscreen AppKit `NSSearchField` through a simulated Accessibility interface. The search target received one action for each explicit search and none for fill-only requests.
+All 188 isolated agent tests and 346 Core tests passed. The release executable also passed the 110 rules scenarios. A separate exercise used a new JSON-only video editor fixture with no edits to the prompts or Swift code. Nine tasks completed. The other three stopped as expected on denied approval, an unrelated category and a wrong section. The last case left the requested section open without changing a setting.
 
-**Live Notes search, confirmed 15 December 2026.** In a manual Terminal test with the default planner and `--auto-approve --trace`, the tester ran `Open Notes and put "quarterly report" in the search box, and search`. Notes displayed search results or a no-matches message. Either outcome confirms the search ran.
+The native adapters passed 34 existing control cases, six disclosure and follow-up cases and 42 Brave cases using simulated Accessibility responses. A local check also connected the agent to an offscreen AppKit `NSSearchField` through a simulated Accessibility interface. The search target received one action for each explicit search and none for fill-only requests.
+
+**Earlier live Notes search, confirmed 15 December 2026.** In a manual Terminal test with the default planner and `--auto-approve --trace`, the tester ran `Open Notes and put "quarterly report" in the search box, and search`. Notes displayed search results or a no-matches message. Either outcome confirms the search ran.
 
 **Earlier live Brave Search check, confirmed 15 December 2026.** In a manual Terminal test with `--planner rules --auto-approve --trace`, an earlier build opened Brave Search and filled its search box with `kbdcmd` without submitting the query.

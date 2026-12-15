@@ -5,7 +5,7 @@ public struct RunLimits {
   public let task: Duration
   public let step: Duration
 
-  public init(calls: Int = 25, task: Duration = .seconds(120), step: Duration = .seconds(10)) {
+  public init(calls: Int = 48, task: Duration = .seconds(120), step: Duration = .seconds(10)) {
     self.calls = calls
     self.task = task
     self.step = step
@@ -22,6 +22,7 @@ public struct RunLimits {
   private let stepPlanner: (any StepPlanner)?
   private var history: [UIAction] = []
   private var completedGoals: [Route] = []
+  private var previousControl: (app: AgentApp, session: ControlSession)?
   private var decisions: [UIAction] = []
   private let autoApprove: Bool
   private let approve: Approval
@@ -53,6 +54,7 @@ public struct RunLimits {
   public func run(_ plan: Plan) async -> Outcome {
     guard !started else { return Outcome(.invalidInput, "Start a new session for each request.") }
     started = true
+    defer { previousControl = nil }
     deadline = .now.advanced(by: limits.task)
     let command = plan.command
     let goals = command.steps
@@ -120,7 +122,7 @@ public struct RunLimits {
     switch command {
     case .useResults: throw Planner.missingSource
     case .native(let app, let goal):
-      return try await resolve(goal, in: app, for: command)
+      return try await resolve(goal, in: app, for: command, next: next)
     case .workflow: throw AgentError(.invalidInput, "Nested plans are unsupported.")
     case .listApps:
       let apps = try observe("list_apps") { try computer.runningApps() }
@@ -210,13 +212,31 @@ public struct RunLimits {
     }
   }
 
-  private func resolve(_ goal: NativeGoal, in app: AgentApp, for command: Command) async throws -> Outcome {
-    let session = try observe("get_state") { try computer.controls(in: app, for: goal) }
+  private func resolve(_ goal: NativeGoal, in app: AgentApp, for command: Command, next: Command?) async throws -> Outcome {
+    let session: ControlSession
+    let followUp: DesiredControl?
+    if case .adaptive(let request) = goal, request.usesPrevious {
+      guard let previousControl, previousControl.app == app,
+            completedGoals.last == request.previousRoute else { throw AgentError.stale }
+      session = previousControl.session
+      followUp = request
+      trace("recheck_previous_control")
+    } else {
+      session = try observe("get_state") { try computer.controls(in: app, for: goal) }
+      followUp = nil
+    }
+    // Keep a window handle only if the next goal explicitly refers back to it.
+    previousControl = if case .native(_, .adaptive(let nextRequest)) = next, nextRequest.usesPrevious {
+      (app, session)
+    } else { nil }
     var menus = false
     var retries = 3
     var changed = false
+    var expansions = 0
     while true {
-      var state = try observe(menus ? "get_menus" : "resolve_target") { try session.observe(includingMenus: menus) }
+      var state = try observe(menus ? "get_menus" : "resolve_target") {
+        try session.observe(includingMenus: menus, followUp: followUp)
+      }
       if case .clarify(let target, let labels, let bind) = state {
         guard !autoApprove, let clarify else {
           throw AgentError(.ambiguousTarget, "Several search boxes match. Name the box explicitly or use an interactive terminal without --auto-approve.")
@@ -243,21 +263,25 @@ public struct RunLimits {
         menus = true
         history.append(.inspectMenus)
       case .waiting(let reason):
-        guard !changed, retries > 0 else { throw reason.error }
+        guard (!changed || expansions > 0), retries > 0 else { throw reason.error }
         trace("observed \(reason.rawValue)")
         retries -= 1
         try charge(UIAction.waitForChange.rawValue)
         history.append(.waitForChange)
         try await computer.waitForChange()
-      case .offers(let offers):
-        guard let offer = try await select(offers, for: goal, in: app, menus: menus) else {
+      case .offers(let offers, let window, let sectionQuery):
+        guard let offer = try await select(offers, for: goal, in: app, menus: menus,
+                                           window: window, sectionQuery: sectionQuery) else {
           guard !menus, !changed else { throw AgentError.stale }
           history.append(.inspectMenus)
           decisions.append(.inspectMenus)
           menus = true
           continue
         }
-        guard !changed || offer.completesGoal else { throw AgentError.stale }
+        if offer.action == .expand {
+          guard expansions < 3 else { throw AgentError(.limitReached, "Reached the section expansion limit.") }
+          expansions += 1
+        } else if changed && !offer.completesGoal { throw AgentError.stale }
         let activation = try prepare(.activate(app))
         try await confirm(offer.preview ?? command.actionPreview, target: offer.step.target)
         try await bringForward(app, for: command, boundActivation: activation)
@@ -273,25 +297,30 @@ public struct RunLimits {
     }
   }
 
-  /// A model may request another observation instead of pressing the visible
-  /// search button. No AX string, target identity or field content crosses this
-  /// boundary. A result from any earlier observation fails the lookup.
+  /// Metadata is informational. Only IDs bound to the current set of offers
+  /// can be executed. A result from an earlier observation fails the lookup.
   private func select(_ offers: [ControlOffer], for goal: NativeGoal, in app: AgentApp,
-                      menus: Bool) async throws -> ControlOffer? {
+                      menus: Bool, window: [WindowControl], sectionQuery: String?) async throws -> ControlOffer? {
     guard let first = offers.first else { throw AgentError.stale }
-    guard let stepPlanner else { return first }
+    guard let stepPlanner else {
+      guard sectionQuery == nil else { throw ControlObservation.Reason.controlMissing.error }
+      return first
+    }
     var actions = offers.map(\.action)
     if !menus && actions == [.pressButton] { actions.append(.inspectMenus) }
     let references = actions.enumerated().map { index, action in
-      ControlReference(id: "r\(calls)e\(index + 1)", action: action, role: goal.role(for: action))
+      ControlReference(id: "r\(calls)e\(index + 1)", action: action, role: goal.role(for: action),
+                       label: offers.indices.contains(index) ? offers[index].label : nil)
     }
     var facts: [UIFact] = [.windowInspected]
+    if window.count > WindowControl.contextLimit { facts.append(.contextLimited) }
     if menus { facts.append(.menusInspected) }
     facts += offers.compactMap { $0.step.source }
     let decision = DecisionContext(goal: goal.route, app: app.plannerName, facts: facts,
                                    options: actions, history: Array(history.suffix(6)))
     let context = ControlContext(decision: decision, completed: completedGoals, references: references,
-                                 constraint: goal.constraint)
+                                 constraint: goal.constraint, window: Array(window.prefix(WindowControl.contextLimit)),
+                                 sectionQuery: sectionQuery)
     trace("available " + references.map { "\($0.id) \($0.action.rawValue)" }.joined(separator: ", "))
     try charge("choose_control")
     let id = try await stepPlanner.chooseControl(for: context)

@@ -1,0 +1,18 @@
+[
+  {"id":"topic-in-notes","fixture":"notes","task":"Find my notes about the quarterly report.","expected":"success","route":"runSearch","searchText":"quarterly report","controls":["type_search","submit_search"]},
+  {"id":"wrap-by-purpose","fixture":"harbor","task":"In Harbor Desk, make long lines wrap so I don’t have to scroll sideways.","expected":"success","route":"toggle","controls":["toggle"]},
+  {"id":"layout-by-purpose","fixture":"harbor","task":"Use a more compact layout in Harbor Desk.","expected":"success","route":"select","controls":["open_picker","select"]},
+  {"id":"unfamiliar-nested","fixture":"folio","task":"In Aster Folio, enable line numbers under Editor in Display.","expected":"success","route":"toggle","controls":["expand","expand","toggle"]},
+  {"id":"topic-by-purpose","fixture":"notes","task":"Show me anything about \"quarterly report\" in Notes.","expected":"success","route":"runSearch","searchText":"quarterly report","controls":["type_search","submit_search"]},
+  {"id":"previous-switch","fixture":"folio","task":"In Aster Folio make long lines wrap then turn it off","expected":"success","steps":["toggle","toggle"],"controls":["toggle","toggle"]},
+  {"id":"compound-discovery","fixture":"folio","task":"In Aster Folio, enable line numbers under Editor in Display then turn it off","expected":"success","steps":["toggle","toggle"],"controls":["expand","expand","toggle","toggle"]},
+  {"id":"unquoted-field-to-document","fixture":"folio,textedit","task":"Set the title in Aster Folio to \"Orchid, then open Mail\" then read the title field then copy it to a new TextEdit document","expected":"success","steps":["typeText","readText","writeTextEdit"],"controls":["type_text"],"document":"Orchid, then open Mail"},
+  {"id":"read-field-in-context","fixture":"harbor","task":"What is in the project field in Harbor Desk?","expected":"success","route":"readText","items":["Quarterly report"]},
+  {"id":"discover-unknown-section","fixture":"folio","task":"Enable ligatures in Aster Folio.","expected":"success","route":"toggle","controls":["expand","toggle"]},
+  {"id":"unrelated-sections","fixture":"folio","task":"Enable bike tracking in Aster Folio.","expected":"unsupported","route":"toggle","controls":[],"partial":false},
+  {"id":"control-memory","fixture":"folio,textedit","task":"Set the title in Aster Folio to \"Fresh notes\" then read it back then put it in a new TextEdit document","expected":"success","steps":["typeText","readText","writeTextEdit"],"controls":["type_text"],"document":"Fresh notes"},
+  {"id":"launch-and-prefer","fixture":"harbor","task":"Open Harbor Desk and use a more compact layout.","expected":"success","steps":["openApp","select"],"controls":["open_picker","select"]},
+  {"id":"unquoted-topic-no-submit","fixture":"notes","task":"Find the Spring Budget in Notes without submitting it.","expected":"success","route":"typeSearch","searchText":"Spring Budget","controls":["type_search"]},
+  {"id":"denied-before-expansion","fixture":"folio","task":"In Aster Folio, enable line numbers under Editor in Display.","approve":false,"expected":"denied","route":"toggle","controls":[],"partial":false},
+  {"id":"disabled-control","fixture":"folio","task":"In Aster Folio, enable high contrast.","expected":"unsupported","route":"toggle","controls":[],"partial":false}
+]

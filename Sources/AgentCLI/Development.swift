@@ -5,8 +5,13 @@ import Core
 
 /// Resolve the prompt only when inference is actually requested. Exact commands
 /// and the rules suite remain usable even while a prompt is being edited.
-struct LocalPlanner: TaskPlanner, StepPlanner {
+struct LocalPlanner: TaskPlanner, StepPlanner, GoalPlanner {
   let promptPath: String?
+
+  func proposeGoal(for request: String) async throws -> GoalProposal {
+    let prompt = try Development.prompt(path: nil, filename: "goal.txt")
+    return try await ApplePlanner(instructions: prompt).proposeGoal(for: request)
+  }
 
   func suggest(for request: String, scope: IntentScope) async throws -> Route {
     let filename = switch scope {
@@ -24,7 +29,8 @@ struct LocalPlanner: TaskPlanner, StepPlanner {
   }
 
   func chooseControl(for context: ControlContext) async throws -> String {
-    let prompt = try Development.prompt(path: nil, filename: "controls.txt")
+    let filename = context.sectionQuery == nil ? "controls.txt" : "section.txt"
+    let prompt = try Development.prompt(path: nil, filename: filename)
     return try await ApplePlanner(instructions: prompt).chooseControl(for: context)
   }
 

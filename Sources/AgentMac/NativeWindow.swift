@@ -18,6 +18,12 @@ import Core
     caption = window.get(Ax.titleAttr)
     if case .search(_, _, .run) = goal { runsSearch = true } else { runsSearch = false }
     roles = switch goal {
+    case .adaptive:
+      if goal.route == .typeText || goal.route == .readText {
+        [.textField, .disclosure]
+      } else {
+        [.toggle, .button, .disclosure, .radioButton, .menuButton]
+      }
     case .search, .showSearch: [.searchField, .textField, .button]
     case .fill, .read: [.textField]
     case .select: [.radioButton]
@@ -54,9 +60,9 @@ import Core
                             selected: element.attribute(kAXSelectedAttribute) as? Bool))
         return
       }
-      if role == .button || role == .toggle || role == .radioButton || role == .menuButton {
+      if role == .button || role == .toggle || role == .radioButton || role == .menuButton || role == .disclosure {
         if role == .menuButton, element.get(Ax.roleAttr) != kAXPopUpButtonRole { return }
-        let selection = role == .toggle || role == .radioButton ? element.binarySelection : nil
+        let selection = element.selection(for: role)
         result.append(.init(element, role: role, label: try element.accessibleLabel() ?? "",
                             enabled: element.get(Ax.enabledAttr) == true, pressable: element.canPress, selected: selection))
         return
@@ -194,7 +200,7 @@ import Core
       guard element.menuPath.isEmpty ? element.node.element(kAXWindowAttribute) == window
               : element.node.get(Ax.roleAttr) == kAXMenuItemRole,
             element.node.get(Ax.enabledAttr) == true, try element.node.accessibleLabel() == element.label,
-            element.selected == nil || element.node.binarySelection == element.selected else {
+            element.selected == nil || element.node.selection(for: element.role) == element.selected else {
         throw AgentError.stale
       }
     }
@@ -230,7 +236,11 @@ private extension AXUIElement {
     return attribute(kAXValueAttribute) as? Double
   }
 
-  var binarySelection: Bool? {
+  func selection(for role: InterfaceSummary.Control.Role) -> Bool? {
+    if role == .disclosure {
+      guard get(Ax.roleAttr) == kAXDisclosureTriangleRole else { return nil }
+      if let expanded = attribute(kAXExpandedAttribute) as? Bool { return expanded }
+    } else if role != .toggle && role != .radioButton { return nil }
     if let number = attribute(kAXValueAttribute) as? NSNumber {
       switch number.doubleValue {
       case 0: return false
@@ -238,6 +248,6 @@ private extension AXUIElement {
       default: return nil // A mixed checkbox is neither on nor off.
       }
     }
-    return attribute(kAXSelectedAttribute) as? Bool
+    return role == .disclosure ? nil : attribute(kAXSelectedAttribute) as? Bool
   }
 }

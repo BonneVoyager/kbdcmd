@@ -14,6 +14,7 @@ struct Options: ParsableCommand {
         kbdcmd-agent --fixture finder,textedit "List Finder folder then put the results in TextEdit"
         kbdcmd-agent --planner apple --fixture notes,textedit "Put my running apps in a new TextEdit document"
         kbdcmd-agent --fixture notes "Create a shopping list with milk and eggs"
+        kbdcmd-agent --fixture notes --trace "Find my notes about the quarterly report."
         kbdcmd-agent --fixture textedit "Open TextEdit and write Hello world"
         kbdcmd-agent --planner apple --fixture finder --trace "Show sidebar in Finder"
         kbdcmd-agent --fixture chatgpt --trace 'Click "New Chat" in ChatGPT'
@@ -63,6 +64,13 @@ struct Options: ParsableCommand {
         Scroll down in Harbor Desk
       Use --fixture maple or --fixture harbor to try these. For live use,
       substitute an installed app and its exact control labels.
+
+      With Apple Intelligence you can also describe an outcome
+        In Harbor Desk, make long lines wrap
+        Use a more compact layout in Harbor Desk
+        Set the title in Harbor Desk to "Budget" then read it back
+      Use --fixture harbor to simulate these. Swift checks the real control
+      before each action. An unclear target stops the task.
 
       Combine up to six goals with "then". Quote literal text and labels.
       Use "it" for the previous target or "the results" to copy the latest

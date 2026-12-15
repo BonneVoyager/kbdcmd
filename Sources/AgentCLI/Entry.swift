@@ -44,7 +44,7 @@ struct Runner {
   func run() async -> Int32 {
     do {
       if options.doctor {
-        let promptReady = ["planner.txt", "page.txt", "next-step.txt", "task-plan.txt", "intent.txt", "controls.txt"].allSatisfy {
+        let promptReady = ["planner.txt", "page.txt", "next-step.txt", "task-plan.txt", "intent.txt", "controls.txt", "goal.txt", "section.txt"].allSatisfy {
           (try? Development.prompt(path: nil, filename: $0)) != nil
         }
         let model = ApplePlanner.unavailableReason ?? (promptReady ? "Available" : "Missing planner prompts. Run make agent-install.")

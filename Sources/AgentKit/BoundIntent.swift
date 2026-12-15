@@ -5,6 +5,7 @@ import Foundation
 struct BoundIntent {
   let app: AgentApp
   let text: String
+  let inheritedApp: Bool
   let values: [String]
 
   init?(_ input: String, apps: [AgentApp], previousApp: AgentApp? = nil) throws {
@@ -26,6 +27,7 @@ struct BoundIntent {
     let pattern = names.sorted { $0.count > $1.count }.map(NSRegularExpression.escapedPattern).joined(separator: "|")
     let matcher = try NSRegularExpression(pattern: #"(?i)(?<![\w-])(?:\#(pattern))(?![\w-])"#)
     let matches = matcher.matches(in: masked, range: NSRange(masked.startIndex..., in: masked))
+    inheritedApp = matches.isEmpty
     if matches.isEmpty, let previousApp, !previousApp.isBrave {
       // Reuse a target from the user's previous clause only. A different
       // target in this clause always takes precedence over that context.
@@ -79,8 +81,9 @@ struct BoundIntent {
       if let direction = words.fields(#"scroll (?:a (?:little|bit) )?(?:further )?(up|down)(?: a (?:bit|little))?"#)?.first {
         return .native(app, .scroll(direction == "up" ? .up : .down))
       }
-      if words.matches(#"(?:show|open|reveal|bring up) (?:the )?search (?:box|bar|field)"#)
-          || words.matches(desired + #"search (?:box|bar|field) (?:visible|open)"#) {
+      let searchControl = #"(?:search|find) (?:box|bar|field)"#
+      if words.matches(#"(?:show|open|reveal|bring up) (?:the )?"# + searchControl)
+          || words.matches(desired + searchControl + #" (?:visible|open)"#) {
         return app == .textEdit ? .showFind : .native(app, .showSearch())
       }
     case 1:

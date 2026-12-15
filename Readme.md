@@ -68,7 +68,9 @@ For [multi-step tasks](AgentDevelopment/README.md#plan-a-task-across-apps), join
 
 Opening built-in apps and inspecting controls run without a prompt. Third-party launches, reading a named field, changing controls, writes and web actions ask for approval by default. Use [`--auto-approve`](AgentDevelopment/README.md#choose-when-to-confirm) for a trusted request to skip those prompts for that run. macOS permissions, target checks and verification still apply.
 
-Add `--planner apple` to let Apple Intelligence choose the next step from the observed controls. Run `make agent-test` for the isolated Swift tests, `make agent-smoke` for fast simulations or `make agent-smoke-apple` to exercise all five suites with the on-device model. Edit the prompts, fixtures or scenarios and rerun the executable directly. These files are read at runtime.
+You can [describe an outcome](AgentDevelopment/README.md#describe-an-outcome) without knowing the exact control label. Try `.build/debug/kbdcmd-agent --fixture folio --trace "Enable ligatures in Aster Folio."` with Apple Intelligence available. The agent can discover a relevant section, expand it and verify the resulting switch. The simulated app is defined entirely in JSON.
+
+The default planner uses rules for known commands. Add `--planner apple` to exercise Apple Intelligence on those commands too. Run `make agent-test` for the isolated Swift tests, `make agent-smoke` for fast simulations or `make agent-smoke-apple` to exercise all six suites with the on-device model. Edit the prompts, fixtures or scenarios and rerun the executable directly. These files are read at runtime.
 
 For installed third-party apps, start with `List apps` and `Inspect <app>`. The [native controls guide](AgentDevelopment/README.md#work-with-native-controls) covers search, text fields, switches, dropdowns, rows, scrolling and menus. The agent can reveal a hidden search box with a button or Find menu. `Type` and `Fill` leave the query unsubmitted. `Search Notes for "quarterly report"` or a trailing `and search` asks the agent to verify and submit the query through the native field.
 

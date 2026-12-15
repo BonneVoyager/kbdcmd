@@ -3,6 +3,7 @@ import Foundation
 /// A desired state in a regular application window. Web content stays on
 /// the page adapter, which additionally pins the active document and URL.
 public enum NativeGoal: Equatable, Sendable {
+  case adaptive(DesiredControl)
   case search(String, named: String? = nil, mode: SearchMode = .fillOnly)
   case showSearch(menu: [String]? = nil)
   case fill(String, named: String)
@@ -16,10 +17,10 @@ public enum NativeGoal: Equatable, Sendable {
   public enum Direction: String, Sendable { case up, down }
   public enum SearchMode: Sendable { case fillOnly, run }
 
-  // Only developer-authored semantics reach the step planner. Keep raw text
-  // and app-provided labels confined to local binding and approval.
+  // Keep literal arguments out of the model's decision context.
   var constraint: String {
     switch self {
+    case .adaptive(let goal): "\(goal.prototype.constraint) Requested purpose: \(goal.request)"
     case .search(_, _, .fillOnly): "Reveal the search box if needed. Fill once, empty only. Never submit."
     case .search(_, _, .run): "Run the requested search once in a native search field. Verify the query before confirming."
     case .showSearch: "Make the search box visible. Do not enter text."
@@ -34,6 +35,7 @@ public enum NativeGoal: Equatable, Sendable {
   func role(for action: UIAction) -> InterfaceSummary.Control.Role? {
     switch action {
     case .pressButton: .button
+    case .expand: .disclosure
     case .invokeMenu, .openPicker: .menuButton
     case .typeSearch, .prepareSearch, .submitSearch: .searchField
     case .typeText, .readText: .textField
@@ -44,8 +46,9 @@ public enum NativeGoal: Equatable, Sendable {
     }
   }
 
-  var route: Route {
+  package var route: Route {
     switch self {
+    case .adaptive(let goal): goal.prototype.route
     case .search(_, _, let mode): mode == .run ? .runSearch : .typeSearch
     case .showSearch(let path): path == nil ? .showSearch : .invokeMenu
     case .fill: .typeText
@@ -58,6 +61,7 @@ public enum NativeGoal: Equatable, Sendable {
 
   var intent: String {
     switch self {
+    case .adaptive(let goal): goal.prototype.intent
     case .search(_, _, .fillOnly): "Type text in the search box of an application"
     case .search(_, _, .run): "Run a search for the supplied query in the selected native app"
     case .showSearch(let path): path == nil ? "Show the search box" : "Invoke the exact menu item to reveal a search box"
@@ -71,6 +75,7 @@ public enum NativeGoal: Equatable, Sendable {
 
   var result: String {
     switch self {
+    case .adaptive(let goal): goal.prototype.result
     case .search(_, _, .fillOnly): "Verified the text in the app’s search box. Enter was not pressed."
     case .search(_, _, .run): "Verified the query and submitted it to the app’s search field."
     case .showSearch: "Verified that the search box is visible."
@@ -84,6 +89,7 @@ public enum NativeGoal: Equatable, Sendable {
 
   func preview(in app: AgentApp) -> String {
     switch self {
+    case .adaptive(let goal): return goal.preview
     case .showSearch(let path):
       let action = path.map { " using “\($0.joined(separator: " → "))”" } ?? ""
       return "Show the search box in \(app.rawValue)\(action) if needed."
@@ -113,7 +119,7 @@ public enum NativeGoal: Equatable, Sendable {
   package static let searchNames: Set<String> = ["search", "show search", "find", "szukaj", "znajdź"]
 
   static func isSensitive(_ label: String) -> Bool {
-    label.range(of: #"(?i)\b(?:pass(?:word|code|phrase|key)|credentials?|pin|secret|token|keychain|one.time|otp|2fa|api key|private key|verification code|credit card|security code|address bar|url|hasło|kod|log ?in|sign ?in)\b"#,
+    label.range(of: #"(?i)\b(?:pass(?:word|code|phrase|key)s?|credentials?|pins?|secrets?|tokens?|keychains?|one.time|otp|2fa|api keys?|private keys?|verification codes?|credit cards?|security codes?|address bar|url|hasł[oa]|kod|log ?in|sign ?in)\b"#,
                 options: .regularExpression) != nil
   }
 
@@ -144,6 +150,8 @@ public enum NativeGoal: Equatable, Sendable {
       }
     }
     switch self {
+    case .adaptive(let goal):
+      try goal.validate(in: app)
     case .search(let text, let name, _):
       if let name { try validateField(name) }
       try validateLine(text)

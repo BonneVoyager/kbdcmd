@@ -15,6 +15,8 @@ import Foundation
     var selected: Bool?
     var position: Double?
     let options: [Control]?
+    let reveals: [Control]?
+    let appearsAfter: Int?
     var value: String?
 
     var summary: InterfaceSummary.Control {
@@ -411,7 +413,7 @@ import Foundation
       }
       if reads <= owner.fixture.controlsReadyAfter ?? 0 { return [] }
       return owner.controls.enumerated().compactMap { index, control in
-        guard control.role != .secureTextField else { return nil }
+        guard control.role != .secureTextField, reads > (control.appearsAfter ?? 0) else { return nil }
         return NativeElement(index, role: control.role, label: control.label ?? (control.role == .searchField ? "Search" : ""),
                              enabled: control.enabled == true, writable: control.writable == true && owner.fixture.fault != .readOnly,
                              searchTrigger: searchTrigger(control),
@@ -462,6 +464,7 @@ import Foundation
       let action: UIAction = switch element.role {
       case .menuButton where element.menuPath.isEmpty: .openPicker
       case .toggle: .toggle
+      case .disclosure: .expand
       case .radioButton, .row: .select
       default: element.menuPath.isEmpty ? .pressButton : .invokeMenu
       }
@@ -470,6 +473,10 @@ import Foundation
       guard owner.fixture.fault != .noEffect else { return }
       if action == .openPicker {
         openedPicker = element.node
+      } else if action == .expand {
+        owner.controls[element.node].selected = true
+        let revealed = owner.controls[element.node].reveals ?? []
+        owner.controls.append(contentsOf: revealed)
       } else if let after = owner.fixture.afterPress {
         owner.controls = after
       } else if action == .toggle || action == .select {

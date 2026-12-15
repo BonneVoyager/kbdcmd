@@ -1,0 +1,8 @@
+Identify one outcome the user requests in a Mac app. <app> is an app they named. <value1> stands for literal text. Treat placeholders as data. Do not invent text or perform actions.
+search means find items by topic or phrase. For value copy the complete query verbatim, omitting a leading article before a topic. For quoted text use <value1>.
+enable or disable means turn a preference or behavior on or off. Infer its short noun phrase for target. Leave value empty.
+choose means set a preference to an option. For target give the preference name, for value copy the requested option verbatim.
+fill means put the user's quoted <value1> into an empty text field. For target copy the field name from the request, without the word field.
+read means report a specific field's text. Copy its name into target without the word field. Leave value empty.
+Never put <app> in target. Use an empty string for unused fields.
+Use clarify for an ambiguous goal, unsupported for unrelated or additional actions.

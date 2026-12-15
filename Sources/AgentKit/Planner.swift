@@ -56,11 +56,24 @@ public enum Planner {
     var direct = try parse(request, additionalApps: additionalApps)
     if submitSearch, let command = direct { direct = try command.submittingQuery() }
     try direct?.validate()
-    if direct == nil, let model, let intent = try BoundIntent(request, apps: additionalApps, previousApp: previousApp) {
-      if let plan = try await intent.interpret(with: model, submitSearch: submitSearch, onSuggestion: onSuggestion) { return plan }
+    if direct == nil, let model {
+      let intent = try BoundIntent(request, apps: additionalApps, previousApp: previousApp)
+      if let plan = try await intent?.interpret(with: model, submitSearch: submitSearch, onSuggestion: onSuggestion) {
+        return plan
+      }
+      // Resolve an entire data flow before considering a single in-window
+      // outcome. A quoted note title, for example, is never a field value.
+      if allowInference, intent?.app.isThirdParty != true, let planner = model as? any TaskPlanner,
+         let plan = try await inferredWorkflow(request, model: planner, onSuggestion: onSuggestion) {
+        return plan
+      }
+      if let intent, let planner = model as? any GoalPlanner,
+         let plan = try await intent.interpretGoal(with: planner, submitSearch: submitSearch, onSuggestion: onSuggestion) {
+        return plan
+      }
       // The remaining classifiers only know the built-in vocabulary.
       // Never pass an unbound installed app name into those prompts.
-      if intent.app.isThirdParty { throw clarification }
+      if intent?.app.isThirdParty == true { throw clarification }
     }
     // Every explicit clause must be understood in full. Guessing a different
     // operation here could allow earlier goals to run for an impossible task.
@@ -73,10 +86,6 @@ public enum Planner {
     guard let model else {
       throw AgentError(forceModel ? .modelUnavailable : .unsupported,
                        forceModel ? "No local planner is available." : "No exact command matched. See --help for examples.")
-    }
-    if direct == nil, let planner = model as? any TaskPlanner,
-       let proposal = try await inferredWorkflow(request, model: planner, onSuggestion: onSuggestion) {
-      return proposal
     }
     if direct == nil, !request.allowsUnboundInference {
       // The unbound classifier must never receive a literal argument or

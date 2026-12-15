@@ -69,7 +69,7 @@ package struct NativeElement<Node: Hashable>: Equatable {
 }
 
 enum ControlObservation {
-  case offers([ControlOffer])
+  case offers([ControlOffer], window: [WindowControl] = [], sectionQuery: String? = nil)
   case clarify(target: String, labels: [String], bind: @MainActor (Int) throws -> ControlObservation)
   case satisfied(@MainActor () throws -> Void)
   case read(target: String, @MainActor () throws -> String)
@@ -97,39 +97,63 @@ enum ControlObservation {
   let step: PreparedStep
   let preview: String?
   let completesGoal: Bool
+  let label: String?
 
-  init(_ action: UIAction, _ step: PreparedStep, preview: String? = nil, completesGoal: Bool = true) {
+  init(_ action: UIAction, _ step: PreparedStep, preview: String? = nil, completesGoal: Bool = true, label: String? = nil) {
     self.action = action
     self.step = step
     self.preview = preview
     self.completesGoal = completesGoal
+    self.label = label
   }
 }
 
 @MainActor public final class ControlSession {
-  private let capture: (Bool) throws -> ControlObservation
+  private let capture: (Bool, DesiredControl?) throws -> ControlObservation
 
   /// The app process is already pinned. Wait for its initial window, then
   /// retain that exact window across subsequent observations and approvals.
   package init<Surface: ControlSurface>(goal: NativeGoal, window: @escaping @MainActor () throws -> Surface?) {
     var current: ControlResolver<Surface>?
-    capture = { menus in
+    capture = { menus, followUp in
       if current == nil, let surface = try window() { current = ControlResolver(surface: surface) }
       guard let current else { return .waiting(.windowUnavailable) }
-      do { return try current.prepare(goal, includingMenus: menus) }
+      do { return try current.prepare(followUp.map(NativeGoal.adaptive) ?? goal, includingMenus: menus) }
       catch let error as AgentError where error.status == .limitReached { return .waiting(.incompleteScan) }
     }
   }
 
-  func observe(includingMenus: Bool) throws -> ControlObservation { try capture(includingMenus) }
+  func observe(includingMenus: Bool, followUp: DesiredControl?) throws -> ControlObservation {
+    try capture(includingMenus, followUp)
+  }
 }
 
 @MainActor private final class ControlResolver<Surface: ControlSurface> {
   typealias Element = NativeElement<Surface.Node>
   private let surface: Surface
   private var revealed: Element?
+  private var expanded: [Element] = []
+  private var earlierSections: Set<Surface.Node> = []
+  private var selection: (request: DesiredControl, node: Surface.Node)?
+  private var verifiedControl: Element?
+  private var insertedText: String?
 
   init(surface: Surface) { self.surface = surface }
+
+  private func window(frontmost: Bool) throws -> [Element] {
+    let controls = try surface.elements(frontmost: frontmost)
+    // A second plausible control can appear while the planner or user is
+    // deciding. Recheck the whole match, including alternatives with a
+    // different label, before and after the approved operation.
+    if let selection, selection.request.candidates(in: controls).map(\.node) != [selection.node] {
+      throw AgentError.stale
+    }
+    for section in expanded {
+      guard let current = try unique(.disclosure, named: section.label, in: controls),
+            current.node == section.node, current.selected == true else { throw AgentError.stale }
+    }
+    return controls
+  }
 
   private func unique(_ role: InterfaceSummary.Control.Role, named name: String?, in controls: [Element]) throws -> Element? {
     let matches = controls.filter { item in item.role == role && (name.map { ButtonTarget.matches(item.label, $0) } ?? true) }
@@ -183,8 +207,102 @@ enum ControlObservation {
   }
 
   func prepare(_ goal: NativeGoal, includingMenus: Bool) throws -> ControlObservation {
-    let controls = try surface.elements(frontmost: false)
+    let controls = try window(frontmost: false)
+    if case .adaptive(let request) = goal {
+      return try discover(request, in: controls, includingMenus: includingMenus)
+    }
+    return try prepare(goal, in: controls, includingMenus: includingMenus)
+  }
+
+  private func discover(_ request: DesiredControl, in controls: [Element], includingMenus: Bool) throws -> ControlObservation {
+    let candidates: [Element]
+    if request.usesPrevious {
+      guard let previous = verifiedControl,
+            previous.role == (request.previousRoute == .typeText ? .textField : .toggle),
+            try unique(previous.role, named: previous.label, in: controls) == previous else { throw AgentError.stale }
+      candidates = [previous]
+    } else {
+      candidates = request.candidates(in: controls)
+    }
+    for name in request.sections {
+      guard let section = try unique(.disclosure, named: name, in: controls) else { return .missing }
+      guard section.selected == true else {
+        guard candidates.isEmpty else {
+          throw AgentError(.ambiguousTarget, "A matching control is visible outside the requested section.")
+        }
+        return try expand(request, in: controls, named: section)
+      }
+      if !expanded.contains(section) { expanded.append(section) }
+    }
+    guard let match = candidates.first else { return try expand(request, in: controls) }
+    guard candidates.count == 1 else {
+      throw AgentError(.ambiguousTarget, "Several controls match the requested change. Use an exact label.")
+    }
+    guard !match.sensitive else { throw AgentError(.unsupported, "Choose a non-sensitive control.") }
+    let resolved = match.role == .radioButton ? NativeGoal.select(match.label) : request.resolved(match.label)
+    try resolved.validate(in: request.app)
+    if !request.usesPrevious { selection = (request, match.node) }
+    let state = try prepare(resolved, in: controls, includingMenus: includingMenus)
+    guard case .offers(let offers, _, _) = state else { return state }
+    let window = request.observation(of: controls, focusedOn: match)
+    return .offers(offers.map {
+      ControlOffer($0.action, $0.step, preview: resolved.preview(in: request.app),
+                   completesGoal: $0.completesGoal, label: window.first?.label == match.label ? match.label : nil)
+    }, window: window)
+  }
+
+  /// A disclosure only reveals controls in the same window. It cannot itself
+  /// satisfy a preference, authorize a button press or grant access to text.
+  private func expand(_ request: DesiredControl, in controls: [Element], named: Element? = nil) throws -> ControlObservation {
+    let sections = controls.filter { $0.role == .disclosure && !$0.label.isEmpty }
+    let choices: [Element]
+    if let named {
+      guard named.selected == false else { return .missing }
+      choices = [named]
+    } else {
+      // Follow one branch. A failed search never authorizes opening siblings.
+      guard request.mayExplore, request.sections.isEmpty else { return .missing }
+      choices = sections.filter {
+        !earlierSections.contains($0.node) && $0.selected == false && $0.enabled && $0.pressable && request.safeLabel($0)
+      }
+      guard choices.count <= 6 else {
+        throw AgentError(.ambiguousTarget, "Name a section to narrow the search.")
+      }
+    }
+    guard let first = choices.first else { return .missing }
+    let offers = try choices.map { section in
+      guard try unique(.disclosure, named: section.label, in: controls) == section else { throw AgentError.stale }
+      guard section.enabled, section.pressable, request.safeLabel(section) else { throw ButtonTarget.disabled }
+      return expansion(of: section, for: request, sections: sections)
+    }
+    return .offers(offers, window: request.observation(of: controls, focusedOn: first),
+                   sectionQuery: named == nil ? request.hint : nil)
+  }
+
+  private func expansion(of section: Element, for request: DesiredControl, sections: [Element]) -> ControlOffer {
+    let step = PreparedStep(target: "\(surface.target) → \(section.label)") { [self] in
+      let current = try window(frontmost: true)
+      guard current.filter({ $0.role == .disclosure && !$0.label.isEmpty }) == sections,
+            request.candidates(in: current).isEmpty,
+            try unique(.disclosure, named: section.label, in: current) == section else { throw AgentError.stale }
+      try Task.checkCancellation()
+      try surface.press(section)
+    } check: { [self] in
+      let current = try window(frontmost: true)
+      guard let changed = try unique(.disclosure, named: section.label, in: current),
+            changed.node == section.node else { throw AgentError.stale }
+      guard changed.selected == true else { return .pending }
+      earlierSections.formUnion(sections.map(\.node))
+      expanded.append(changed)
+      return .verified
+    }
+    return ControlOffer(.expand, step, preview: "Expand “\(section.label)” to inspect its controls.",
+                        completesGoal: false, label: section.label)
+  }
+
+  private func prepare(_ goal: NativeGoal, in controls: [Element], includingMenus: Bool) throws -> ControlObservation {
     switch goal {
+    case .adaptive: throw AgentError.stale
     case .toggle(let name, let on):
       return try setState(in: controls, role: .toggle, name: name, desired: on)
     case .select(let name):
@@ -227,6 +345,7 @@ enum ControlObservation {
         try recheck(field, named: name, frontmost: false)
         try Task.checkCancellation()
         let value = try surface.text(of: field, limit: 1_024)
+        if let insertedText, !insertedText.utf8.elementsEqual(value.utf8) { throw AgentError.stale }
         guard value.utf8.count <= 1_024, value.rangeOfCharacter(from: .controlCharacters) == nil,
               !value.contains(where: \.isNewline) else {
           throw AgentError(.unsupported, "Only short, single-line field values can be read.")
@@ -238,7 +357,7 @@ enum ControlObservation {
   }
 
   private func recheck(_ element: Element, named name: String?, frontmost: Bool = true) throws {
-    let current = try surface.elements(frontmost: frontmost)
+    let current = try window(frontmost: frontmost)
     guard try unique(element.role, named: name, in: current) == element else { throw AgentError.stale }
   }
 
@@ -264,7 +383,10 @@ enum ControlObservation {
       throw AgentError(.unsupported, "The control’s current state is unavailable.")
     }
     if selected == desired {
-      return .satisfied { [self] in try recheck(item, named: name, frontmost: false) }
+      return .satisfied { [self] in
+        try recheck(item, named: name, frontmost: false)
+        if role == .toggle { verifiedControl = item }
+      }
     }
     guard item.enabled, role == .row ? item.writable : item.pressable else {
       throw AgentError(.unsupported, "The control cannot be changed.")
@@ -276,9 +398,11 @@ enum ControlObservation {
       try Task.checkCancellation()
       try surface.press(item)
     } check: { [self] in
-      let controls = try surface.elements(frontmost: true)
+      let controls = try window(frontmost: true)
       guard let current = try unique(role, named: name, in: controls), current.node == item.node else { throw AgentError.stale }
-      return current.selected == desired ? .verified : .pending
+      guard current.selected == desired else { return .pending }
+      if toggle { verifiedControl = current }
+      return .verified
     }
     return .offer(ControlOffer(toggle ? .toggle : .select, step))
   }
@@ -386,8 +510,12 @@ enum ControlObservation {
       guard try surface.text(of: field, limit: 0).isEmpty else { throw AgentError.stale }
       try Task.checkCancellation()
       try surface.fill(field, with: value)
-    } check: {
+    } check: { [self] in
       guard try matches() else { return .pending }
+      if !search {
+        verifiedControl = field
+        insertedText = value
+      }
       return mode == .run ? .next(submission()) : .verified
     }
     if mode == .run { return .offer(ControlOffer(.prepareSearch, step)) }

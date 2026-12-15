@@ -34,6 +34,7 @@ extension ApplicationView {
       switch role {
       case kAXWindowRole: return element == window
       case kAXButtonRole: kind = .button
+      case kAXDisclosureTriangleRole: kind = .disclosure
       case kAXCheckBoxRole: kind = .toggle
       case kAXPopUpButtonRole, kAXMenuButtonRole: kind = .menuButton
       case kAXRadioButtonRole: kind = .radioButton
@@ -72,7 +73,7 @@ extension ApplicationView {
       guard controls.count <= InterfaceSummary.limit else { return }
       let label: String?
       switch role {
-      case .button, .toggle, .menuButton, .radioButton: label = element.controlLabel
+      case .button, .toggle, .menuButton, .radioButton, .disclosure: label = element.controlLabel
       case .row: label = try element.accessibleLabel()
       case .textField, .searchField:
         label = title == nil ? nil : try element.nonSecureFieldName(isSearch: role == .searchField)

@@ -1,7 +1,6 @@
 import Foundation
 
-/// Choices are scoped to one observation. The planner gets symbols, never
-/// accessibility handles, UI strings, text to insert or arbitrary arguments.
+/// Choices are scoped to one observation. Only the native adapter has handles.
 public enum UIAction: String, Sendable, Codable {
   case activate = "activate_app"
   case inspectMenus = "inspect_menus"
@@ -10,6 +9,7 @@ public enum UIAction: String, Sendable, Codable {
   case invokeMenu = "invoke_menu"
   case pressFindButton = "press_find_button"
   case pressButton = "press_button"
+  case expand
   case typeSearch = "type_search"
   case prepareSearch = "prepare_search"
   case submitSearch = "submit_search"
@@ -44,7 +44,7 @@ public enum UIFact: String, Sendable {
   case findVisible, findHidden, findButton, findMenu
   case sidebarVisible, sidebarHidden, menusInspected
   case windowInspected, windowIncomplete, controlFound, controlMissing, controlDisabled, menuMatch
-  case uniqueEnabledButton
+  case uniqueEnabledButton, contextLimited
   case pageInspected, emptySearchField, pageButton, pageLink
   case emptyTextField, knownSwitchState, unselectedOption, verticalScrollBar
   case localFolder, newNoteMenu, newDocumentMenu, newDocumentButton
@@ -69,6 +69,17 @@ public struct ControlReference: Sendable {
   public let id: String
   public let action: UIAction
   public let role: InterfaceSummary.Control.Role?
+  public let label: String?
+}
+
+/// Bounded, non-editable UI metadata. No document text, field content, window
+/// title or process identity is needed to choose a control.
+public struct WindowControl: Sendable {
+  static let contextLimit = 12
+  public let role: InterfaceSummary.Control.Role
+  public let label: String
+  public let enabled: Bool
+  public let selected: Bool?
 }
 
 public struct ControlContext: Sendable {
@@ -76,10 +87,15 @@ public struct ControlContext: Sendable {
   public let completed: [Route]
   public let references: [ControlReference]
   public let constraint: String
+  public let window: [WindowControl]
+  /// When present, classify this preference among the offered disclosures.
+  /// Declining all categories is always valid.
+  public let sectionQuery: String?
 }
 
 public extension StepPlanner {
   @MainActor func chooseControl(for context: ControlContext) async throws -> String {
+    guard context.sectionQuery == nil else { return "stop" }
     let action = try await nextStep(for: context.decision)
     if action == .stop { return "stop" }
     let matches = context.references.filter { $0.action == action }
@@ -175,7 +191,7 @@ public struct InterfaceSummary {
 
   public struct Control: Decodable {
     public enum Role: String, Decodable, Sendable {
-      case button, toggle, menuButton, radioButton, slider, textField, searchField, editor, secureTextField, row, scrollBar
+      case button, toggle, menuButton, radioButton, disclosure, slider, textField, searchField, editor, secureTextField, row, scrollBar
     }
 
     public let role: Role
@@ -192,7 +208,7 @@ public struct InterfaceSummary {
 
     fileprivate var readableLabel: String? {
       switch role {
-      case .button, .toggle, .menuButton, .radioButton: label
+      case .button, .toggle, .menuButton, .radioButton, .disclosure: label
       case .textField, .searchField, .editor, .secureTextField, .slider, .scrollBar, .row: nil
       }
     }
