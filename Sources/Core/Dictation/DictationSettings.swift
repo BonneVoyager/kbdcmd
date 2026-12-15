@@ -75,6 +75,16 @@ public enum DictationSettings {
     }
   }
 
+  static var agentShortcutEnabled: Bool {
+    get { defaults.bool(forKey: "dictation.agentShortcut") }
+    set { defaults.set(newValue, forKey: "dictation.agentShortcut") }
+  }
+
+  public static var autoApproveAgentCommands: Bool {
+    get { defaults.bool(forKey: "dictation.autoApproveAgentCommands") }
+    set { defaults.set(newValue, forKey: "dictation.autoApproveAgentCommands") }
+  }
+
   public static var transcribeShortcut: TranscribeShortcut {
     get {
       guard let data = defaults.data(forKey: "dictation.transcribeShortcut") else { return .fn }

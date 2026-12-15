@@ -69,6 +69,8 @@ package extension String {
 }
 
 package extension URL {
+  internal static let domainPattern = #"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}"#
+
   /// Safari can display the root slash or omit the standard HTTPS port.
   /// Preserve the exact path, query and fragment to avoid accepting a redirect.
   var normalizedWebAddress: String? {
@@ -86,6 +88,16 @@ package extension URL {
   func matchesWebAddress(_ observed: URL) -> Bool {
     guard let expected = normalizedWebAddress else { return false }
     return expected == observed.normalizedWebAddress
+  }
+
+  /// Safari can land on the www homepage after opening the root domain.
+  /// This exception never authorizes a page interaction or a link destination.
+  func matchesSafariNavigation(_ observed: URL) -> Bool {
+    guard let requested = normalizedWebAddress, let landed = observed.normalizedWebAddress else { return false }
+    if requested == landed { return true }
+    guard let name = host?.lowercased(), !name.hasPrefix("www."), name.matches(Self.domainPattern),
+          requested == "https://\(name)/" else { return false }
+    return landed == "https://www.\(name)/"
   }
 }
 

@@ -44,6 +44,16 @@ private struct WebPlanner: ModelProvider, StepPlanner {
   private let inspectThenType = #"Inspect the page in Brave then type "kbdcmd" into the search box"#
   private let openThenType = #"Open Brave Search and fill its search box with "kbdcmd""#
 
+  @Test func spokenSearchNeedsNoQuotesAndStillDoesNotSubmit() async throws {
+    let computer = try browser(address: searchHome.absoluteString)
+    let task = try await Planner.plan("Open Brave search and fill its search box with keyboard command.",
+                                      dictated: true, additionalApps: [computer.app])
+    let result = await AgentRuntime(computer: computer, approve: { _, _ in true }).run(task)
+    #expect(result.status == .success)
+    #expect(computer.actions == [.navigate(searchHome, browser: computer.app),
+                                 .web(computer.app, .typeSearch("keyboard command"))])
+  }
+
   @Test func navigationRecoversFromAMissingPageByCheckingFocusOnceWithoutReopening() async throws {
     let computer = try browser(#","pageAccess":{"tree":"missing","focused":true}"#, address: searchHome.absoluteString)
     var events = [String]()
@@ -682,8 +692,10 @@ private struct WebPlanner: ModelProvider, StepPlanner {
     let url = try #require(URL(string: "https://example.test/books?q=Poland"))
     let computer = try browser(#","afterPage":{"url":"\#(url.absoluteString)","controls":[]}"#)
     let brave = try await plan("Open \(url) in Brave", on: computer)
+    let bare = try await plan("Visit example.test/books?q=Poland in Brave Browser", on: computer)
     let safari = try await plan("Open \(url)", on: computer)
     #expect(brave.command == .openWebsite(url, browser: computer.app))
+    #expect(bare.command == brave.command)
     #expect(safari.command == .openWebsite(url))
     #expect(await AgentRuntime(computer: computer, approve: { _, _ in false }).run(brave).status == .denied)
     #expect(computer.actions.isEmpty)
@@ -694,5 +706,15 @@ private struct WebPlanner: ModelProvider, StepPlanner {
     }).run(brave)
     #expect(result.status == .success)
     #expect(computer.actions == [.navigate(url, browser: computer.app)])
+  }
+
+  @Test func aBareDomainCannotAuthorizeTypingOnAnotherHost() async throws {
+    let computer = try browser(#","afterPage":{"url":"https://www.example.test/","controls":[\#(field)]}"#)
+    let task = try await plan(#"Open example.test in Brave then type "demo" into the search box"#, on: computer)
+    let result = await AgentRuntime(computer: computer, limits: .init(step: .milliseconds(50)),
+                                    autoApprove: true).run(task)
+    #expect(result.status == .verificationFailed)
+    #expect(computer.actions.count == 1)
+    #expect(computer.enteredSearchText == nil)
   }
 }

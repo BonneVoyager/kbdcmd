@@ -1,5 +1,5 @@
 .PHONY: build build-cli install setup setup-regrant update clean reset-permissions signing-cert
-.PHONY: agent agent-check agent-test agent-smoke agent-smoke-apple agent-install
+.PHONY: agent agent-check agent-test agent-dictation-test agent-smoke agent-smoke-apple agent-install
 
 build:
 	./bundle.sh
@@ -12,6 +12,9 @@ agent-check:
 
 agent-test:
 	swift run kbdcmd-agent-tests
+
+agent-dictation-test: agent
+	KBDCMD_TEST_AGENT="$(CURDIR)/.build/debug/kbdcmd-agent" swift run kbdcmd-tests --filter 'AgentPrompt|FnStateMachineTests|TranscribeShortcutTests|AudioCaptureTests'
 
 agent-smoke: agent
 	.build/debug/kbdcmd-agent --scenarios AgentDevelopment/scenarios/tasks.json --planner rules

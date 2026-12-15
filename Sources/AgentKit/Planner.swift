@@ -37,7 +37,7 @@ public struct Plan: Sendable {
 
 public enum Planner {
   public static func plan(_ input: String, model: (any ModelProvider)? = nil,
-                          forceModel: Bool = false, additionalApps: [AgentApp] = [],
+                          forceModel: Bool = false, dictated: Bool = false, additionalApps: [AgentApp] = [],
                           onSuggestion: (Route) -> Void = { _ in }) async throws -> Plan {
     try Task.checkCancellation()
     let request = input.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -45,7 +45,7 @@ public enum Planner {
           request.rangeOfCharacter(from: .controlCharacters) == nil
     else { throw AgentError(.invalidInput, "Enter one request on a single line, up to 2,048 bytes.") }
 
-    return try await compose(request, model: model, forceModel: forceModel,
+    return try await compose(request, model: model, forceModel: forceModel, dictated: dictated,
                              additionalApps: additionalApps, onSuggestion: onSuggestion)
   }
 
@@ -190,8 +190,8 @@ public enum Planner {
     if request.matches(#"(?:list|show|inspect) (?:the )?(?:current |visible )?(?:items in (?:the )?)?finder folder"#) {
       return .listFolder
     }
-    if request.matches(#"(?:show|open) (?:the )?find(?: bar)? in textedit"#)
-      || request.matches(#"open textedit and show (?:the )?find(?: bar)?"#) { return .showFind }
+    if request.matches(#"(?:show|open) (?:the )?find(?: bar)? in text ?edit"#)
+      || request.matches(#"open text ?edit and show (?:the )?find(?: bar)?"#) { return .showFind }
     if let fields = request.fields(#"(show|hide) (?:the )?(?:finder sidebar|sidebar in finder)"#)
       ?? request.fields(#"open finder and (show|hide) (?:the )?sidebar"#) {
       return .setSidebar(fields[0].lowercased() == "show")
@@ -203,17 +203,15 @@ public enum Planner {
     if let fields = request.fields(#"(?:locate|look for|find (?:the )?control) "# + lookup) {
       return try .locateControl(requiredApp(fields[1]), fields[0])
     }
-    if let fields = request.fields(#"(?:please )?(?:open|launch|activate) textedit (?:and|then) (?:write|type|enter):? +(.+)"#)
-      ?? request.fields(#"(?:please )?(?:write|type|enter) (.+) in (?:a new )?textedit(?: document)?"#) {
+    if let fields = request.fields(#"(?:please )?(?:open|launch|activate) text ?edit (?:and|then) (?:write|type|enter):? +(.+)"#)
+      ?? request.fields(#"(?:please )?(?:write|type|enter) (.+) in (?:a new )?text ?edit(?: document)?"#) {
       return .writeTextEdit(try documentText(fields[0]))
     }
     if let fields = request.fields(#"(?:where is|find menu|look up) "# + lookup) {
       return try .findMenu(requiredApp(fields[1]), fields[0])
     }
-    if let fields = request.fields(#"(?:open|visit) (\S+)(?: in safari)?"#), fields[0].contains(":") {
-      guard let url = URL(string: fields[0], encodingInvalidCharacters: false) else {
-        throw AgentError(.invalidInput, "Supply one exact HTTPS address.")
-      }
+    if let fields = request.fields(#"(?:please )?(open|visit) (\S+)(?: in (Safari)[.!?]?)?"#),
+       let url = try websiteAddress(fields[1], explicitSite: fields.count == 3 || fields[0].lowercased() == "visit") {
       return .openWebsite(url)
     }
     if let fields = request.fields(#"(?:open notes and )?(?:make|create) (?:a )?(?:local )?note(?: in notes)? (?:called |titled )?["“]([^"”]+)["”] (?:with (?:body |text )?)?["“]([^"”]+)["”]"#) {

@@ -39,6 +39,31 @@ public enum PageAction: Equatable, Sendable {
 }
 
 extension Planner {
+  private static let links = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
+
+  /// Only infer HTTPS for a complete DNS name. Preserve the user's path,
+  /// query and fragment, and let Command.validate enforce the URL policy.
+  static func websiteAddress(_ text: String, explicitSite: Bool) throws -> URL? {
+    let address: String
+    if let host = text.fields(#"(\#(URL.domainPattern))(?::443)?(?:[/?#].*)?"#)?.first, host.utf8.count <= 253 {
+      if !explicitSite {
+        // An unqualified "Open" can also name an app, a bundle ID or a file.
+        // Resolve apps first and require macOS to recognize the entire link.
+        let range = NSRange(text.startIndex..., in: text)
+        guard !host.lowercased().hasSuffix(".app"),
+              links?.firstMatch(in: text, range: range)?.range == range else { return nil }
+      }
+      address = "https://" + text
+    } else {
+      guard text.contains(":") else { return nil }
+      address = text
+    }
+    guard let url = URL(string: address, encodingInvalidCharacters: false) else {
+      throw AgentError(.invalidInput, "Supply one exact HTTPS address.")
+    }
+    return url
+  }
+
   /// Page interactions require an explicit page or search-box scope. A toolbar
   /// command such as "Click Back in Brave Browser" must never reach a website.
   static func parseBrave(_ request: String, additionalApps: [AgentApp]) throws -> Command? {
@@ -52,10 +77,8 @@ extension Planner {
     if request.matches(#"(?:please )?(?:open|visit) Brave Search(?: in "# + browser + #")?"#) {
       return try .openWebsite(.braveSearch, browser: brave())
     }
-    if let url = request.fields(#"(?:open|visit) (\S+:\S*) in "# + browser)?.first {
-      guard let address = URL(string: url, encodingInvalidCharacters: false) else {
-        throw AgentError(.invalidInput, "Supply one exact HTTPS address.")
-      }
+    if let text = request.fields(#"(?:please )?(?:open|visit) (\S+) in \#(browser)[.!?]?"#)?.first,
+       let address = try websiteAddress(text, explicitSite: true) {
       return try .openWebsite(address, browser: brave())
     }
     if request.matches(#"inspect "# + page + #" in "# + browser)

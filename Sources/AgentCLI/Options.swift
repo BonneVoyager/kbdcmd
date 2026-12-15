@@ -44,7 +44,7 @@ struct Options: ParsableCommand {
         Hide sidebar in Finder
         Create a note titled "Shopping" with body "Milk and eggs"
         Open Notes and search for "quarterly report"
-        Open https://www.apple.com/ in Safari
+        Open apple.com in Safari
         Open https://search.brave.com/ in Brave
         Open Brave Search and fill its search box with "kbdcmd" without pressing Enter
         Inspect page in Brave
@@ -124,11 +124,19 @@ struct Options: ParsableCommand {
   @Flag(help: "Print a machine-readable result.")
   var json = false
 
+  // Private, bidirectional channel to the menu bar app. Speech is never argv.
+  @Flag(help: .hidden)
+  var dictation = false
+
   @Argument(help: "A request, for example “Open Notes”.")
   var task: [String] = []
 
   func validate() throws {
-    if doctor {
+    if dictation {
+      guard task.isEmpty, !doctor, !json, !dryRun, scenarios == nil, prompt == nil else {
+        throw ValidationError("Dictation accepts a single request over Kbdcmd’s private input channel.")
+      }
+    } else if doctor {
       guard task.isEmpty, fixture == nil, !dryRun, !autoApprove, scenarios == nil, prompt == nil else {
         throw ValidationError("Run --doctor on its own or with --json.")
       }

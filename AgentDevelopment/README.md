@@ -18,6 +18,21 @@ For TextEdit, select the TextEdit fixture. The simulation checks that the origin
 "$agent" --planner apple --fixture textedit --trace "Open TextEdit and write Hello world"
 ```
 
+## Speak a command
+
+1. Run `make agent-install` to install the helper and its data under `~/bin`. Use `make setup` once to install and launch the updated menu bar app. For later agent-only changes, rerun `make agent-install`.
+2. In **Settings → Dictation → Recording**, enable dictation and **Dictate agent commands**. The second switch defaults to off. If **Control + Shift + Space** is already your dictation shortcut, change that binding first.
+3. Hold **Control + Shift + Space** until the overlay shows **Agent**, say “Open Calculator” and release. Opening a built-in app can run immediately. Try “Open TextEdit and write Hello world” to review the exact text before approving a new unsaved document.
+4. To stop, use your cancel shortcut (Escape by default) or click **Cancel** while the agent is working. Completed steps stay in effect.
+
+**Auto-approve agent commands** is off by default. Turn it on under **Dictate agent commands** to skip confirmation for every step of future spoken commands, including typing, clicks and opening websites. The setting persists across launches. A misheard command can take effect immediately. If multiple search boxes match, the agent stops and asks you to name one in your next command. With auto-approval off, you can choose a field and review the text before inserting it.
+
+The command uses the selected dictation microphone, speech model and word replacements. Kbdcmd passes the final text over a private pipe to `~/bin/kbdcmd-agent`, keeping the prompt out of the clipboard and process arguments. Voice commands use the default planner. The usual dictation shortcut keeps its own hold or toggle behaviour. Finish hands-free dictation before starting a command.
+
+If a command needs Accessibility access, check **System Settings → Privacy & Security → Accessibility** for Kbdcmd and the signed helper. A grant for Terminal alone may not cover an app-launched command.
+
+Run `make agent-dictation-test` to exercise shortcut handling, prompt delivery, approvals and cancellation with simulated targets. This test does not need a microphone or Accessibility access.
+
 ## Plan a task across apps
 
 Start with a preview. It lists the goals without reading a window or folder. Goals marked `[approval]` ask for confirmation by default in a live run. Then run the same request against a simulated workspace.
@@ -52,7 +67,7 @@ You can also describe the outcome. On a Mac with Apple Intelligence available, t
 
 Swift builds a short list of permitted goals from the named system apps, actions and data source. The model proposes an order using only those goal IDs. Swift rejects missing, repeated, invented or inconsistent goals and binds any quoted note title itself. For a rephrased single action, Swift identifies the app and replaces quoted arguments with placeholders before asking the model to choose an intent. It restores the original values only for a matching interpretation. A new app named in a later clause takes precedence over the earlier target.
 
-One task can contain up to six goals. All share the same 48-call and 120-second limits. The runtime checks the whole plan, app identities and required Accessibility access before the first change. If a live plan needs confirmation, run it from an interactive terminal. It observes controls as each goal starts and verifies each change before continuing.
+One task can contain up to six goals. All share the same 48-call and 120-second limits. The runtime checks the whole plan, app identities and required Accessibility access before the first change. Review live CLI requests in an interactive terminal and spoken requests in the dictation overlay. The agent observes controls as each goal starts and verifies each change before continuing.
 
 A refusal, stale target, failed verification or incomplete intermediate result stops the task. Earlier changes remain in place. Check the per-goal `steps` in `--json` output before retrying.
 
@@ -91,7 +106,7 @@ In live use, give the installed app name and start with `Open` if it is closed. 
 
 These defaults apply to both planners. For example, `--planner apple "Open Calculator and TextEdit"` runs without asking you to approve the model's interpretation. If an inferred plan includes a protected action, you review the plan first and the exact operation once the target is known.
 
-Add `--auto-approve` to a trusted request to skip all of its confirmation prompts. This includes any resolved text from a prior goal. The flag expires when the command ends. It does not grant Accessibility, broaden the command set, override blocked actions or skip verification. `--trace` prints `auto_approved` at each skipped prompt. Without the flag, a live workflow that needs approval requires an interactive terminal before the first goal can run.
+In Terminal, add `--auto-approve` to a trusted request to skip all of its confirmation prompts. This includes any resolved text from a prior goal. The flag expires when the command ends. The [voice setting](#speak-a-command) applies only to commands spoken through Kbdcmd. Both modes keep Accessibility requirements, action restrictions and target verification in place. `--trace` prints `auto_approved` at each skipped prompt. Without the flag, a live CLI workflow that needs approval requires an interactive terminal before the first goal can run.
 
 ```sh
 "$agent" --dry-run 'Open Brave Search then type "kbdcmd" into the search box'
@@ -360,7 +375,9 @@ For a live TextEdit test, check the text in the terminal prompt before typing `y
 | `Open TextEdit and write Hello world` | Approve one new unsaved document. The agent uses **New** or **New Document**, checks for a unique new window with an empty editor, then verifies the text. It never saves the document. Use double quotes around the text if it could be mistaken for another instruction. |
 | `List Finder folder` | Select a nonempty local folder in Finder. Only immediate item names exposed by Accessibility are returned, up to 100. This is a view of observed items, not a disk inventory. |
 | `Create a note titled "Test" with body "Milk and eggs"` | Select an empty disposable folder directly under **On My Mac** in Notes. Show the sidebar and use List view. Review the folder and exact text before approving. The agent checks for one new row and an empty writable editor, then reads the text back. |
-| `Open https://www.apple.com/ in Safari` | Review the full HTTPS URL before approving. This contacts the site. The agent checks the observed address and cannot verify a different destination after a redirect. |
+| `Open apple.com in Safari` | Review the full HTTPS URL before approving. Safari can verify an HTTPS homepage that redirects from `apple.com` to `www.apple.com`. Other changes to the host, path, query or fragment fail verification. |
+
+You can omit `https://` when naming a domain in Safari or Brave. With `Open apple.com`, the agent checks for an exact app name or bundle ID first, then opens a recognized website in Safari. Use `Visit` or name the browser to make the destination explicit. Brave requires an exact address match before interacting with a page.
 
 An app must expose the required native controls. Missing controls, unverified local folders, ambiguous targets and changed windows stop the task. In the default interactive mode, type `yes` to approve each prompt. Opening Notes to inspect its folder and creating a note require separate decisions if Notes is closed. Review the app before retrying any partial result, including after Ctrl-C. A write that timed out may still have taken effect.
 

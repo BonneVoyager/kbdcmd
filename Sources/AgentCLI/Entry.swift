@@ -64,6 +64,20 @@ struct Runner {
         return try await runScenarios(file, model: model)
       }
       let fixture = try options.fixture.map { try Development.fixture($0) }
+      if options.dictation {
+        let channel = AgentPromptChannel(reader: .standardInput, writer: .standardOutput)
+        try channel.send(AgentPromptChannel.version)
+        let outcome: Outcome
+        do {
+          let request = try await channel.receive(String.self, until: .now.advanced(by: RunLimits().task))
+          outcome = await runTask(request, model: model, fixture: fixture, channel: channel)
+        } catch is CancellationError {
+          // Escape can arrive after the handshake but before the prompt is read.
+          outcome = Outcome(.cancelled, "Cancelled.")
+        }
+        try channel.finish(outcome)
+        return exitStatus(outcome.status)
+      }
       let outcome = await runTask(options.task.joined(separator: " "), model: model, fixture: fixture)
       return try display(outcome)
     } catch {
@@ -102,7 +116,11 @@ struct Runner {
         }
       }
     }
-    switch outcome.status {
+    return exitStatus(outcome.status)
+  }
+
+  private func exitStatus(_ status: Status) -> Int32 {
+    switch status {
     case .success, .preview: return 0
     case .cancelled: return 130
     default: return 1
@@ -115,6 +133,7 @@ struct Runner {
   }
 
   func runTask(_ request: String, model: LocalPlanner?, fixture: FixtureWorkspace?,
+               channel: AgentPromptChannel? = nil,
                approveSimulation: Bool = true, onSuggestion: @escaping (Route) -> Void = { _ in }) async -> Outcome {
     let worker = Task { @MainActor in
       do {
@@ -122,17 +141,30 @@ struct Runner {
         // vocabulary. Never consult real installed apps for a fixture.
         let additionalApps = fixture?.apps ?? MacComputer.thirdPartyApps
         let plan = try await Planner.plan(request, model: model, forceModel: options.planner == .apple,
+                                          dictated: options.dictation,
                                           additionalApps: additionalApps) { route in
           onSuggestion(route)
           if options.trace { diagnostic("[agent] model suggested \(route.rawValue)") }
         }
         if options.trace { diagnostic("[agent] route \(plan.command.route.rawValue)") }
         if options.dryRun { return plan.command.previewOutcome(autoApprove: options.autoApprove) }
-        let computer: any Computer
+        let computer: any Computer = fixture ?? MacComputer()
         let approve: AgentRuntime.Approval
-        if let fixture {
-          computer = fixture
+        let clarify: AgentRuntime.Clarification?
+        if let channel {
+          approve = { preview, target in
+            let answer = try await channel.ask(.approval(target: target, preview: preview))
+            guard case .approve(let approved) = answer else { return false }
+            return approved
+          }
+          clarify = { target, labels in
+            let answer = try await channel.ask(.choose(target: target, labels: labels))
+            guard case .select(let index) = answer else { return nil }
+            return index
+          }
+        } else if fixture != nil {
           approve = { _, _ in approveSimulation }
+          clarify = nil
         } else {
           if plan.command.route == .workflow && plan.command.needsApproval && !options.autoApprove {
             guard Self.canConfirm else {
@@ -140,11 +172,10 @@ struct Runner {
             }
             diagnostic("Return to this terminal to review each action that needs approval.")
           }
-          computer = MacComputer()
           approve = Self.confirm
+          clarify = Self.canConfirm ? Self.chooseSearchBox : nil
         }
         let stepPlanner = options.planner == .apple || plan.isInferred ? model : nil
-        let clarify: AgentRuntime.Clarification? = fixture == nil && Self.canConfirm ? Self.chooseSearchBox : nil
         let runtime = AgentRuntime(computer: computer, stepPlanner: stepPlanner,
                                    autoApprove: options.autoApprove && approveSimulation, clarify: clarify, trace: { name in
           if options.trace { diagnostic("[agent] \(name)") }
@@ -203,5 +234,32 @@ struct Runner {
     while poll(&descriptor, 1, 0) == 0 { try await Task.sleep(for: .milliseconds(50)) }
     try Task.checkCancellation()
     return descriptor.revents & Int16(POLLIN) != 0 ? readLine() : nil
+  }
+}
+
+private extension AgentPromptChannel {
+  func finish(_ outcome: Outcome) throws {
+    var details: [String] = []
+    for (index, step) in (outcome.steps ?? []).enumerated() where step.status == .success {
+      details.append("\(index + 1). \(step.message)")
+      details.append(contentsOf: step.items)
+    }
+    details.append(contentsOf: outcome.items)
+    if outcome.status == .success && outcome.partial {
+      details.append("Results are incomplete.")
+    } else if outcome.steps?.last?.partial ?? outcome.partial {
+      details.append("An action may have taken effect. Check the result before retrying.")
+    }
+    let message = outcome.status == .permissionDenied
+      ? "Check access for Kbdcmd and kbdcmd-agent in System Settings → Privacy & Security → Accessibility."
+      : TerminalText.escapeControls(outcome.message)
+    try send(AgentPromptSession.Event.finished(status: outcome.status.rawValue, message: message,
+      details: details.map(TerminalText.escapeControls)))
+  }
+
+  func ask(_ event: AgentPromptSession.Event) async throws -> AgentPromptSession.Answer {
+    try Task.checkCancellation()
+    try send(event)
+    return try await receive(AgentPromptSession.Answer.self, until: .now.advanced(by: RunLimits().task))
   }
 }

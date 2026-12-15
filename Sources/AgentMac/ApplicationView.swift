@@ -249,7 +249,7 @@ struct MenuMatch {
     guard let current = try? window() else { return false }
     if let address = current.url(kAXDocumentAttribute) {
       try recheck(current)
-      return url.matchesWebAddress(address)
+      return url.matchesSafariNavigation(address)
     }
     var pages: [URL] = []
     try scan(current) { element, role, _ in
@@ -260,6 +260,6 @@ struct MenuMatch {
       return true
     }
     try recheck(current)
-    return pages.count == 1 && url.matchesWebAddress(pages[0])
+    return pages.count == 1 && url.matchesSafariNavigation(pages[0])
   }
 }

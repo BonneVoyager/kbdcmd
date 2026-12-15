@@ -102,7 +102,7 @@ public enum NativeGoal: Equatable, Sendable {
     case .fill(let text, let name):
       return "Fill the empty “\(name)” field in \(app.rawValue) with “\(text)” without pressing Enter."
     case .read(let name):
-      return "Read up to 1,024 bytes from the “\(name)” field in \(app.rawValue) and show them in this terminal."
+      return "Read up to 1,024 bytes from the “\(name)” field in \(app.rawValue) and display the result."
     case .toggle(let name, let on):
       return "Turn \(on ? "on" : "off") “\(name)” in \(app.rawValue) if needed."
     case .select(let name):

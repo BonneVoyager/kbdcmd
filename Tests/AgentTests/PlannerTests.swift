@@ -141,9 +141,33 @@ struct PlannerTests {
     }
   }
 
+  @Test func bareSitesPreserveTheResourceAndRespectAppNames() async throws {
+    let apple = try #require(URL(string: "https://apple.com"))
+    for request in ["Open apple.com", "Visit apple.com", "Please open apple.com in Safari."] {
+      #expect(try await Planner.plan(request).command == .openWebsite(apple))
+    }
+
+    let resource = try #require(URL(string: "https://docs.example.test:443/Case?q=One%20Two#Details"))
+    let request = "Open docs.example.test:443/Case?q=One%20Two#Details in Safari"
+    #expect(try await Planner.plan(request).command == .openWebsite(resource))
+    let spoken = try await Planner.plan("Open apple.com in Safari.", dictated: true)
+    #expect(spoken.command == .openWebsite(apple))
+
+    let app = try #require(AgentApp.thirdParty(name: "apple.com", identifier: "org.example.App"))
+    #expect(try await Planner.plan("Open apple.com", additionalApps: [app]).command == .open(app))
+    #expect(try await Planner.plan("Open org.example.App", additionalApps: [app]).command == .open(app))
+    #expect(try await Planner.plan("Open apple.com in Safari", additionalApps: [app]).command == .openWebsite(apple))
+    for request in ["Open Report.txt", "Open Unknown.app", "Open org.example.Other", "Open /tmp/demo.app",
+                    "Open Notes in Safari", "Open apple.com in Notes", "Open apple.com or example.com in Safari"] {
+      await #expect(throws: AgentError.self) { try await Planner.plan(request) }
+    }
+  }
+
   @Test func rejectsUnscopedRequestsAndUnusableArguments() async {
     for task in ["", "Open Notes\nDelete note", "Open /tmp/demo.app", "Delete a note", "Open ftp://example.com/",
                  "Open file:///tmp/data", "Open https://user:secret@example.com/",
+                 "Open http://apple.com in Safari", "Open apple.com:9000 in Safari", "Open me@apple.com in Safari",
+                 "Open bad..example in Safari", "Open -bad.example in Safari", "Open //apple.com in Safari",
                  "Open https://example.com:9000/", "Create a note \" \" with body \"nothing\"",
                  "Look up … in Finder", "Open https://foo@bar.example/",
                  String(repeating: "ę", count: 1_025)] {
@@ -159,6 +183,11 @@ struct PlannerTests {
                   "https://example.com/?token=abc", "https://example.com/#different", "https://other.example.com/"] {
       let actual = try #require(URL(string: other))
       #expect(!target.matchesWebAddress(actual))
+    }
+    for address in ["example.com/store", "example.com/?q=test", "example.com/#items", "www.example.com/", "127.0.0.1/"] {
+      let requested = try #require(URL(string: "https://\(address)"))
+      let changed = try #require(URL(string: "https://www.\(address)"))
+      #expect(!requested.matchesSafariNavigation(changed))
     }
   }
 }

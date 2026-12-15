@@ -19,6 +19,17 @@ struct TranscribeShortcutTests {
 
   private let space: UInt16 = 49
 
+  @Test func agentShortcutRequiresControlShiftSpaceAndYieldsToCustomDictation() throws {
+    let chord = TranscribeShortcut.agentPrompt
+    #expect(chord.label == "Control + Shift + Space")
+    #expect(chord.matches(keyCode: space, flags: [.maskControl, .maskShift]))
+    #expect(!chord.matches(keyCode: space, flags: [.maskControl]))
+    #expect(!chord.matches(keyCode: space, flags: [.maskControl, .maskShift, .maskCommand]))
+    let custom = try #require(TranscribeShortcut(keyCode: space, flags: [.maskControl, .maskShift], keyName: "␣"))
+    #expect(custom.conflictsWithAgentPrompt)
+    #expect(!TranscribeShortcut.fn.conflictsWithAgentPrompt)
+  }
+
   @Test func storedShortcutsRoundTrip() throws {
     let custom = try #require(TranscribeShortcut(keyCode: space, flags: .maskAlternate, keyName: "Space"))
     for shortcut in [TranscribeShortcut.fn, custom] {

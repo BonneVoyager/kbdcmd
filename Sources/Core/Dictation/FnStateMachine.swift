@@ -41,11 +41,15 @@ public struct FnStateMachine {
     case holdRecording(downAt: TimeInterval)
     case toggleActive(startedAt: TimeInterval)
     case transcribing
+    case agentRecording(downAt: TimeInterval)
+    case processingAgent
   }
 
   public enum Event: Equatable {
     case fnDown
     case fnUp
+    case agentDown
+    case agentUp
     case holdTimerFired
     case tapTimerFired
     case maxSessionTimerFired
@@ -70,8 +74,11 @@ public struct FnStateMachine {
     case armMaxSessionTimer(TimeInterval)
     case cancelMaxSessionTimer
     case beginToggleSession
+    case pauseDictation
+    case resumeDictation
     case finishHoldSession
     case finishToggleSession
+    case finishAgentPrompt
     case cancelToggleSession
   }
 
@@ -100,6 +107,13 @@ public struct FnStateMachine {
     switch state {
     case .idle, .transcribing: return false
     default: return true
+    }
+  }
+
+  public var isAgentSession: Bool {
+    switch state {
+    case .agentRecording, .processingAgent: return true
+    default: return false
     }
   }
 
@@ -151,6 +165,25 @@ public struct FnStateMachine {
       return handleToggleActive(event, at: now, startedAt: startedAt)
     case .transcribing:
       return handleTranscribing(event)
+    case .agentRecording(let downAt):
+      switch event {
+      case .agentUp where now - downAt >= config.tapMaxDuration:
+        state = .processingAgent
+        return .consume([.cancelMaxSessionTimer, .finishAgentPrompt])
+      case .agentUp, .keyDown(keyCode: config.cancelKeyCode):
+        return .consume(discardRecording() + [.hideOverlay])
+      case .keyDown, .otherModifierChanged:
+        return .passThrough(discardRecording() + [.hideOverlay])
+      case .maxSessionTimerFired:
+        return .passThrough(discardRecording() + [.hideOverlay, .showRecordingTimedOut])
+      default:
+        return .passThrough()
+      }
+    case .processingAgent:
+      if event == .keyDown(keyCode: config.cancelKeyCode) {
+        return .consume(discardRecording() + [.hideOverlay])
+      }
+      return handleTranscribing(event)
     }
   }
 
@@ -162,6 +195,11 @@ public struct FnStateMachine {
   private mutating func handleIdle(
     _ event: Event, at now: TimeInterval, modelAvailable: Bool
   ) -> Output {
+    if event == .agentDown {
+      guard modelAvailable else { return .consume([.showModelUnavailable]) }
+      state = .agentRecording(downAt: now)
+      return .consume([.startCapture, .playStartCue, .showHoldOverlay, .armMaxSessionTimer(config.maxSessionDuration)])
+    }
     guard event == .fnDown, config.hasEnabledGesture else { return .passThrough() }
     guard modelAvailable else {
       // Wait for release to distinguish a standalone Fn press from a combo.
@@ -193,7 +231,7 @@ public struct FnStateMachine {
       return registerTap(cuePlayed: false, at: now)
     case .keyDown(let keyCode) where keyCode == config.cancelKeyCode:
       return .consume(discardRecording())
-    case .keyDown, .otherModifierChanged:
+    case .keyDown, .otherModifierChanged, .agentDown:
       return .passThrough(discardRecording())
     default:
       return .passThrough()
@@ -220,7 +258,7 @@ public struct FnStateMachine {
         .armMaxSessionTimer(config.maxSessionDuration),
       ])
       return .consume(effects)
-    case .tapTimerFired, .keyDown, .otherModifierChanged:
+    case .tapTimerFired, .keyDown, .otherModifierChanged, .agentDown:
       return .passThrough(discardRecording())
     default:
       return .passThrough()
@@ -243,7 +281,7 @@ public struct FnStateMachine {
       return .consume([.cancelMaxSessionTimer, .finishHoldSession])
     case .keyDown(let keyCode) where keyCode == config.cancelKeyCode:
       return .consume(discardRecording() + [.hideOverlay])
-    case .keyDown, .otherModifierChanged:
+    case .keyDown, .otherModifierChanged, .agentDown:
       return .passThrough(discardRecording() + [.hideOverlay])
     default:
       return .passThrough()
@@ -254,6 +292,10 @@ public struct FnStateMachine {
     _ event: Event, at now: TimeInterval, startedAt: TimeInterval
   ) -> Output {
     switch event {
+    case .agentDown:
+      return .consume([.pauseDictation])
+    case .agentUp:
+      return .consume([.resumeDictation])
     case .fnDown:
       guard now - startedAt >= config.minToggleDuration else {
         ignoreNextFnUp = true

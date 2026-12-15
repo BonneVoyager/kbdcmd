@@ -7,9 +7,14 @@ final class DictationOverlayModel: ObservableObject {
     case transcribing
     case error(String)
     case insertionFailed(String)
+    case agent(AgentPromptOverlay.State)
   }
 
   @Published var phase: Phase = .listening
+  @Published var isAgentPrompt = false
+  @Published var pausedForAgent = false
+  var cancelAgent: (@MainActor () -> Void)?
+  var answerAgent: (@MainActor (AgentPromptSession.Answer) -> Void)?
   @Published private(set) var waveform = AudioWaveformHistory()
   @Published var preview = ""
   // Changes per session so the view can drop layout state carried over from the
@@ -35,8 +40,10 @@ final class DictationOverlayController: @unchecked Sendable {
 
   private init() {}
 
-  func show(phase: DictationOverlayModel.Phase = .listening) {
+  func show(phase: DictationOverlayModel.Phase = .listening, isAgentPrompt: Bool = false) {
     pendingTranscript = nil
+    model.isAgentPrompt = isAgentPrompt
+    model.pausedForAgent = false
     model.phase = phase
     model.preview = ""
     model.sessionID &+= 1
@@ -47,7 +54,45 @@ final class DictationOverlayController: @unchecked Sendable {
 
   func hide() {
     pendingTranscript = nil
+    model.cancelAgent = nil
+    model.answerAgent = nil
     panel?.orderOut(nil)
+    if model.isAgentPrompt {
+      model.sessionID &+= 1
+      model.preview = ""
+      model.phase = .listening
+      model.isAgentPrompt = false
+    }
+  }
+
+  func showAgentError(_ error: Error) {
+    showAgent(.response(.finished(status: "error", message: error.localizedDescription, details: [])))
+  }
+
+  func showAgent(
+    _ state: AgentPromptOverlay.State, cancel: (@MainActor () -> Void)? = nil,
+    answer: (@MainActor (AgentPromptSession.Answer) -> Void)? = nil
+  ) {
+    pendingTranscript = nil
+    model.isAgentPrompt = true
+    model.preview = ""
+    model.sessionID &+= 1
+    let id = model.sessionID
+    model.cancelAgent = cancel
+    model.answerAgent = { [weak model] reply in
+      guard model?.sessionID == id else { return }
+      answer?(reply)
+    }
+    model.phase = .agent(state)
+    present(interactive: true)
+    if case .response(.finished(let status, _, let details)) = state,
+      details.isEmpty && ["success", "denied", "cancelled"].contains(status) {
+      DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+        guard let self, self.model.sessionID == id,
+          case .agent(.response(.finished)) = self.model.phase else { return }
+        self.hide()
+      }
+    }
   }
 
   func showTranscribing() {
@@ -95,6 +140,8 @@ final class DictationOverlayController: @unchecked Sendable {
     if panel == nil {
       panel = makePanel()
     }
+    let height: CGFloat = if case .agent = model.phase { 350 } else { 170 }
+    panel?.setContentSize(NSSize(width: 480, height: height))
     panel?.ignoresMouseEvents = !interactive
     reposition()
     panel?.orderFrontRegardless()
@@ -172,11 +219,13 @@ struct DictationOverlayView: View {
   private static let footerPadding: CGFloat = 6
 
   private var capsuleWidth: CGFloat {
+    if case .agent = model.phase { return 414 }
     if case .insertionFailed = model.phase { return 330 }
     return Self.capsuleWidth
   }
 
   private var capsuleHeight: CGFloat? {
+    if case .agent = model.phase { return nil }
     if case .insertionFailed = model.phase { return nil }
     return transcriptHeight + Self.transcriptBottomPadding + WaveformBars.height + 2 * Self.footerPadding
   }
@@ -186,6 +235,15 @@ struct DictationOverlayView: View {
   @ViewBuilder
   private var content: some View {
     switch model.phase {
+    case .agent(let state):
+      AgentPromptOverlay(state: state, cancel: model.cancelAgent ?? onDismiss,
+                         answer: model.answerAgent)
+        .id(model.sessionID)
+    case .listening where model.pausedForAgent:
+      centered {
+        Text("Dictation paused. Release to resume, then finish dictation before giving a command.")
+          .font(.callout)
+      }
     case .listening, .transcribing:
       VStack(alignment: .leading, spacing: 0) {
         transcriptText
@@ -259,7 +317,7 @@ struct DictationOverlayView: View {
           value: isTranscribing
         )
         .accessibilityHidden(true)
-      Text(isTranscribing ? "Transcribing…" : "Listening")
+      Text(isTranscribing ? "Transcribing…" : (model.isAgentPrompt ? "Agent" : "Listening"))
         .font(.caption.weight(.medium))
         .foregroundStyle(.secondary)
         .lineLimit(1)
@@ -316,7 +374,8 @@ struct DictationOverlayView: View {
   private var transcriptContent: Text {
     let text = model.preview
     if text.isEmpty {
-      return Text(isTranscribing ? "" : "Speak to dictate.").foregroundStyle(.secondary)
+      let hint = model.isAgentPrompt ? "Speak a command. Release to send." : "Speak to dictate."
+      return Text(isTranscribing ? "" : hint).foregroundStyle(.secondary)
     }
     return Text(text).foregroundStyle(.primary)
   }

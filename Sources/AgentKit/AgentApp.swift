@@ -45,6 +45,7 @@ public struct AgentApp: Equatable, Sendable {
 
   private func matches(_ name: String) -> Bool {
     rawValue.caseInsensitiveCompare(name) == .orderedSame || identifier.caseInsensitiveCompare(name) == .orderedSame
+      || (self == .textEdit && name.caseInsensitiveCompare("Text Edit") == .orderedSame)
       || (isBrave && name.caseInsensitiveCompare("Brave") == .orderedSame)
   }
 

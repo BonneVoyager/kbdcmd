@@ -6,7 +6,7 @@ extension Planner {
   static let missingSource = AgentError(.invalidInput, "List, inspect or locate something before using its results.")
 
   /// Resolve the entire request before the runtime can observe or activate an app.
-  static func compose(_ request: String, model: (any ModelProvider)?, forceModel: Bool,
+  static func compose(_ request: String, model: (any ModelProvider)?, forceModel: Bool, dictated: Bool,
                       additionalApps: [AgentApp], onSuggestion: (Route) -> Void) async throws -> Plan {
     var clauses = try instructions(in: request).flatMap {
       try expandLaunchList($0, apps: additionalApps)
@@ -17,6 +17,7 @@ extension Planner {
       clauses = ordered
     }
     if clauses.count == 1, let goal = clauses.first {
+      let goal = dictated ? spokenGoal(goal) : goal
       if ResultDestination.parse(goal) != nil { throw missingSource }
       return try await single(goal, model: model, forceModel: forceModel, additionalApps: additionalApps,
                               onSuggestion: onSuggestion, allowInference: true)
@@ -25,7 +26,7 @@ extension Planner {
     var inferred = false
     var pending = clauses[...]
     while let raw = pending.popFirst() {
-      let clause = goalText(raw)
+      let clause = dictated ? spokenGoal(raw) : goalText(raw)
       if clause.matches(#"(?:please )?read (?:it|that field|the same field)(?: back)?"#) {
         guard let last = steps.last, last.route == .typeText, let app = last.targetApp else {
           throw AgentError(.ambiguousTarget, "Name the field or refer to the field just filled.")
@@ -60,7 +61,7 @@ extension Planner {
         }
         pending.removeFirst()
       }
-      let request = try contextualRequest(clause, after: steps.last)
+      let request = try contextualRequest(clause, after: steps.last, dictated: dictated)
       let plan = try await single(request, model: model, forceModel: forceModel,
                                   additionalApps: additionalApps, onSuggestion: onSuggestion,
                                   previousApp: steps.last?.targetApp, submitSearch: submit)
@@ -95,11 +96,29 @@ extension Planner {
     }
   }
 
+  // Speech does not normally quote a search phrase. Bind only the query
+  // after splitting goals. Normal app resolution and submission checks apply.
+  private static func spokenGoal(_ clause: String) -> String {
+    let text = goalText(clause)
+    let search = withoutSubmitQualifier(text)
+    guard let parts = search.fields(#"((?:please )?search(?: [^"“”]+?)? for) ([^"“”]+)"#) else { return text }
+    let suffix = text.dropFirst(search.count)
+    if parts[0].matches(#"(?:please )?search for"#),
+       let scoped = parts[1].fields(#"(.+?) ((?:in|on) .+)"#) {
+      return "\(parts[0]) \"\(scoped[0])\" \(scoped[1])\(suffix)"
+    }
+    return "\(parts[0]) \"\(parts[1])\"\(suffix)"
+  }
+
+  // A path, query or fragment can contain punctuation that also separates goals.
+  private static let bareResource = #"\#(URL.domainPattern)(?::443)?[/?#]\S*"#
+
   private static func goalText(_ clause: String) -> String {
-    guard let last = clause.last, ".!?".contains(last), !clause.contains("://") else { return clause }
+    guard let last = clause.last, ".!?".contains(last), !clause.contains("://"),
+          !clause.matches(#"(?:please )?(?:open|visit) \#(bareResource)"#) else { return clause }
     let text = String(clause.dropLast())
     // Keep trailing punctuation in a bare document body or button label.
-    if text.matches(#".*\btextedit and (?:write|type|enter)\b.*"#) && ResultDestination.parse(text) == nil
+    if text.matches(#".*\btext ?edit and (?:write|type|enter)\b.*"#) && ResultDestination.parse(text) == nil
         || text.matches(#".* (?:and|then) (?:click|press) .+"#) {
       if text.last != "\"" && text.last != "”" { return clause }
     }
@@ -131,7 +150,7 @@ extension Planner {
 
   /// Context is supplied by the user's previous goal, never by a foreground
   /// window, observed label or model-generated target.
-  private static func contextualRequest(_ clause: String, after previous: Command?) throws -> String {
+  private static func contextualRequest(_ clause: String, after previous: Command?, dictated: Bool) throws -> String {
     guard let previous, let app = previous.targetApp else { return clause }
     let onPage: Bool = switch previous {
     case .inspectPage, .web, .openWebsite: app.isBrave
@@ -139,8 +158,11 @@ extension Planner {
     }
     if onPage, clause.matches("inspect it") { return "Inspect the page in Brave" }
     let search = withoutSubmitQualifier(clause)
-    if let value = search.fields(#"(?:please )?(?:type|enter|put) ["“]([^"“”]+)["”] (?:in|into) (?:its|the|a) search (?:box|field|bar)"#)?.first
-      ?? search.fields(#"(?:please )?fill (?:its|the) search (?:box|field|bar) with ["“]([^"“”]+)["”]"#)?.first {
+    // Speech rarely includes quotation marks. Bind the query only after
+    // splitting goals, with an explicit box and an already resolved app.
+    let query = dictated ? #"(?:["“]([^"“”]+)["”]|([^"“”]+))"# : #"["“]([^"“”]+)["”]"#
+    if let value = search.fields(#"(?:please )?(?:type|enter|put) \#(query) (?:in|into) (?:its|the|a) search (?:box|field|bar)"#)?.first
+      ?? search.fields(#"(?:please )?fill (?:its|the) search (?:box|field|bar) with \#(query)"#)?.first {
       return "Type \"\(value)\" into the search box in \(app.isBrave ? "Brave" : app.identifier)"
     }
     if clause.matches(#"inspect (?:it|the app|its controls)"#) { return "Inspect " + app.identifier }
@@ -190,7 +212,7 @@ extension Planner {
   private static func instructions(in request: String) throws -> [String] {
     let verbs = "open|launch|activate|bring|focus|switch|inspect|show|hide|locate|look|list|click|press|follow|type|fill|read|write|enter|put|copy|create|make|visit|turn|set|select|choose|scroll|enable|disable|place|pick|start|begin|reveal|invoke|search|run the search|submit the search"
     let tokens = try NSRegularExpression(pattern:
-      #"(?i)https?://\S+|"[^"]*"|“[^”]*”|["“”]|,?\s+(?:and\s+)?then\b,?\s*|;\s*|(?:,\s+(?:and\s+)?|\s+and\s+)(?=(?:\#(verbs))\b)"#)
+      #"(?i)https?://\S+|(?<!\S)\#(bareResource)|"[^"]*"|“[^”]*”|["“”]|,?\s+(?:and\s+)?then\b,?\s*|;\s*|(?:,\s+(?:and\s+)?|\s+and\s+)(?=(?:\#(verbs))\b)"#)
     var start = request.startIndex
     var parts: [String] = []
     var launch = ""
@@ -201,14 +223,14 @@ extension Planner {
         guard token.count > 1 else { throw AgentError(.invalidInput, "Close the quotation marks in the request.") }
         continue
       }
-      if token.first?.isLetter == true { continue }
+      if let first = token.first, first.isLetter || first.isNumber { continue }
       let clause = launch + request[start..<range.lowerBound].trimmingCharacters(in: .whitespaces)
       launch = ""
       if token.first == ",", clause.matches(#"(?:please )?(?:before|after|in|on) [^,]+"#) { continue }
       // Keep existing launch-and-act commands atomic. In particular TextEdit
       // needs approval before launch, even when it is the first goal of many.
       let rest = String(request[range.upperBound...])
-      if clause.matches(#"(?:please )?(?:open|launch|activate) textedit"#),
+      if clause.matches(#"(?:please )?(?:open|launch|activate) text ?edit"#),
          rest.matches(#"(?:write|type|enter)\b.*"#) {
         launch = clause + " and "
         start = range.upperBound
@@ -216,7 +238,7 @@ extension Planner {
       }
       if token.trimmingCharacters(in: .whitespaces).lowercased() == "and" {
         if clause.matches("open notes"), rest.matches(#"(?:make|create)\b.*"#) { continue }
-        if clause.matches("open textedit"), rest.matches(#"show (?:the )?find(?: bar)?"#) { continue }
+        if clause.matches("open text ?edit"), rest.matches(#"show (?:the )?find(?: bar)?"#) { continue }
         if clause.matches("open finder"), rest.matches(#"(?:show|hide) (?:the )?sidebar"#) { continue }
         if clause.matches(#"(?:please )?(?:open|launch) [^:"]+"#), rest.matches(#"(?:click|press) .+"#) { continue }
       }
@@ -255,8 +277,8 @@ public enum ResultDestination: Equatable, Sendable {
     let reference = #"(?:them|it|(?:(?:the|these|those|its|the previous) )?(?:results?|items|list|names|output))"#
     let copy = #"(?:put|write|copy|place) "# + reference + #" (?:in|into|to) "#
     let note = #"(?:a )?(?:new )?(?:local )?note (?:titled|called|named) ["“]([^"“”]+)["”]"#
-    if clause.matches(copy + #"(?:a )?(?:new )?textedit(?: document)?"#)
-        || clause.matches(#"(?:please )?(?:open|launch|activate) textedit and (?:write|type|enter) "# + reference) {
+    if clause.matches(copy + #"(?:a )?(?:new )?text ?edit(?: document)?"#)
+        || clause.matches(#"(?:please )?(?:open|launch|activate) text ?edit and (?:write|type|enter) "# + reference) {
       return .textEdit
     }
     if let match = clause.fields(copy + note)

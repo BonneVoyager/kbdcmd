@@ -2,9 +2,25 @@ import AppKit
 import Foundation
 import os
 
+extension FnStateMachine {
+  enum Delivery: Equatable {
+    case insert(String, DictationSettings.InsertMode)
+    case agent(String)
+    case noSpeech
+  }
+
+  // Only an ordinary dictation can reach cursor formatting or paste recovery.
+  func delivery(for text: String, mode: DictationSettings.InsertMode, replacements: WordReplacements) -> Delivery? {
+    guard state == .transcribing || state == .processingAgent else { return nil }
+    guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return .noSpeech }
+    if state == .processingAgent { return .agent(replacements.applying(to: text).text) }
+    return .insert(text, mode)
+  }
+}
+
 // Drives FnStateMachine from the CGEvent tap and executes its effects. All
 // handle* methods are called from the tap callback on the main run loop and
-// keep synchronous work short. Each recording keeps the insertion target
+// keep synchronous work short. Ordinary dictation keeps the insertion target
 // captured when it starts.
 public final class DictationController {
   public static let shared = DictationController()
@@ -17,6 +33,13 @@ public final class DictationController {
   private enum FnToggleGesture { case none, stopOnRelease, justStarted }
   private var fnToggleGesture = FnToggleGesture.none
   private var shortcutInput = TranscribeShortcutInput()
+  private var agentInput = TranscribeShortcutInput()
+  public var agentShortcutEnabled = DictationSettings.agentShortcutEnabled {
+    didSet {
+      DictationSettings.agentShortcutEnabled = agentShortcutEnabled
+      if !agentShortcutEnabled && machine.isAgentSession { deactivate() }
+    }
+  }
   public var transcribeShortcut = DictationSettings.transcribeShortcut {
     didSet { DictationSettings.transcribeShortcut = transcribeShortcut }
   }
@@ -25,9 +48,11 @@ public final class DictationController {
   private var tapTimer: DispatchWorkItem?
   private var maxSessionTimer: DispatchWorkItem?
   private var transcribeTask: Task<Void, Never>?
+  private var cancelAgent: (() -> Void)?
   private var previewTask: Task<Void, Never>?
   private var sessionGeneration: UInt = 0
   private var sessionTarget: TextInserter.Target?
+  private var sessionAutoApprove = false
   private var sessionSelection = SpeechUse.dictation.selection()
   private var sessionReplacements = WordReplacementStore.shared.dictation
   private var startCueGeneration = 0
@@ -83,6 +108,7 @@ public final class DictationController {
     fnModifierDown = false
     fnToggleGesture = .none
     shortcutInput = TranscribeShortcutInput()
+    agentInput = TranscribeShortcutInput()
     machine = FnStateMachine(config: machine.config)
     Task { await ParakeetTranscriber.shared.setSessionActive(false) }
   }
@@ -135,20 +161,25 @@ public final class DictationController {
       guard event.getIntegerValueField(.eventSourceUnixProcessID) != Int64(getpid()) else { return false }
       let shortcut = transcribeShortcut != .fn && !isEditingTranscribeShortcut && isEnabled
         ? transcribeShortcut : nil
-      let result = shortcutInput.keyDown(
-        code, flags: flags,
-        isRepeat: event.getIntegerValueField(.keyboardEventAutorepeat) != 0,
-        shortcut: shortcut
-      )
+      let isRepeat = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
+      let result = shortcutInput.keyDown(code, flags: flags, isRepeat: isRepeat, shortcut: shortcut)
       if result == .pressed { dispatch(.fnDown) }
-      return result != .ignored
+      if result != .ignored { return true }
+      let canPrompt = agentShortcutEnabled && !isEditingTranscribeShortcut
+        && !transcribeShortcut.conflictsWithAgentPrompt && isEnabled
+      let agent = agentInput.keyDown(code, flags: flags, isRepeat: isRepeat, shortcut: canPrompt ? .agentPrompt : nil)
+      if agent == .pressed { dispatch(.agentDown) }
+      return agent != .ignored
     case .keyUp:
       guard event.getIntegerValueField(.eventSourceUnixProcessID) != Int64(getpid()) else { return false }
       let result = shortcutInput.keyUp(code)
       if result == .released { dispatch(.fnUp) }
-      return result != .ignored
+      let agent = agentInput.keyUp(code)
+      if agent == .released { dispatch(.agentUp) }
+      return result != .ignored || agent != .ignored
     case .flagsChanged:
       if shortcutInput.modifiersChanged(flags) { dispatch(.fnUp) }
+      if agentInput.modifiersChanged(flags) { dispatch(.agentUp) }
       return false
     default:
       return false
@@ -188,9 +219,15 @@ public final class DictationController {
     machine.config.doubleTapEnabled = DictationSettings.doubleTapEnabled
     machine.config.shortcutBehavior = DictationSettings.shortcutBehavior
     machine.config.cancelKeyCode = DictationSettings.cancelShortcut.rawValue
+    // Let a running helper report completed steps. Before handoff, the
+    // recording state machine simply discards the audio or cancels recognition.
+    if event == .keyDown(keyCode: machine.config.cancelKeyCode), let cancelAgent {
+      cancelAgent()
+      return true
+    }
 
     let stateBefore = machine.state
-    let starting = event == .fnDown && stateBefore == .idle
+    let starting = (event == .fnDown || event == .agentDown) && stateBefore == .idle
     if starting { sessionSelection = SpeechUse.dictation.selection() }
     let output = machine.handle(
       event, at: ProcessInfo.processInfo.systemUptime,
@@ -220,7 +257,8 @@ public final class DictationController {
     case .startCapture:
       invalidateSession()
       sessionReplacements = WordReplacementStore.shared.dictation
-      sessionTarget = TextInserter.Target.capture()
+      sessionTarget = machine.isAgentSession ? nil : TextInserter.Target.capture()
+      sessionAutoApprove = machine.isAgentSession && DictationSettings.autoApproveAgentCommands
       warmModelSoon()
       startCaptureSoon()
     case .showModelUnavailable:
@@ -241,7 +279,7 @@ public final class DictationController {
     case .playStartCue:
       playStartCueThenMute()
     case .showHoldOverlay, .showToggleOverlay:
-      overlay.show()
+      overlay.show(isAgentPrompt: machine.isAgentSession)
       if startCue == nil {
         _ = muteSystemAudioForListening()
       }
@@ -268,7 +306,11 @@ public final class DictationController {
       maxSessionTimer = nil
     case .beginToggleSession:
       beginToggleSession()
-    case .finishHoldSession, .finishToggleSession:
+    case .pauseDictation, .resumeDictation:
+      let paused = effect == .pauseDictation
+      capture.setPaused(paused)
+      overlay.model.pausedForAgent = paused
+    case .finishHoldSession, .finishToggleSession, .finishAgentPrompt:
       finishSession()
     case .cancelToggleSession:
       invalidateSession()
@@ -292,7 +334,7 @@ public final class DictationController {
 
   private var canStartCapture: Bool {
     switch machine.state {
-    case .pending, .holdRecording, .awaitingSecondTap, .toggleActive:
+    case .pending, .holdRecording, .awaitingSecondTap, .toggleActive, .agentRecording:
       return !capture.isRunning
     default: return false
     }
@@ -304,6 +346,9 @@ public final class DictationController {
 
   private func invalidateSession() {
     sessionGeneration &+= 1
+    // App termination need not wait for the Swift task to resume.
+    cancelAgent?()
+    cancelAgent = nil
     sessionTarget = nil
     let oldPreview = previewGeneration
     previewGeneration &+= 1
@@ -384,7 +429,8 @@ public final class DictationController {
     let insertMode = DictationSettings.insertMode
     overlay.showTranscribing()
     capture.stop { [weak self] samples in
-      guard let self, self.isCurrentSession(generation), case .transcribing = self.machine.state else { return }
+      guard let self, self.isCurrentSession(generation),
+        self.machine.state == .transcribing || self.machine.state == .processingAgent else { return }
       self.systemAudioMuter.restore()
       DictationFeedbackSound.playStop()
       self.transcribe(samples, insertMode: insertMode, target: target, generation: generation)
@@ -426,7 +472,7 @@ public final class DictationController {
       return
     }
     let finishingPreview = previewGeneration
-    transcribeTask = Task { [weak self] in
+    transcribeTask = Task { @MainActor [weak self] in
       guard let self else { return }
       do {
         try Task.checkCancellation()
@@ -434,14 +480,20 @@ public final class DictationController {
         let text = try await ParakeetTranscriber.shared.finishPreviewSession(
           samples: samples, generation: finishingPreview)
         try Task.checkCancellation()
-        try await MainActor.run {
+        guard self.isCurrentSession(generation) else { return }
+        switch self.machine.delivery(for: text, mode: insertMode, replacements: self.sessionReplacements) {
+        case nil:
+          return
+        case .noSpeech:
+          self.overlay.showErrorAndHide("No speech detected. Check your microphone.")
+        case .agent(let prompt):
+          await self.runAgent(prompt)
           guard !Task.isCancelled, self.isCurrentSession(generation) else { return }
+        case .insert(let text, let mode):
           var formatting = DictationFormatting.current
           formatting.replacements = self.sessionReplacements
           do {
-            if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-              self.overlay.showErrorAndHide("No speech detected. Check your microphone.")
-            } else if try TextInserter.insert(text, into: target, mode: insertMode, formatting: formatting) {
+            if try TextInserter.insert(text, into: target, mode: mode, formatting: formatting) {
               self.overlay.hide()
             } else {
               self.overlay.showInsertionFailure(transcript: formatting.prepare(text).text)
@@ -451,17 +503,53 @@ public final class DictationController {
               transcript: formatting.prepare(text).text,
               message: TextInserter.InsertionError.protectedClipboard.localizedDescription)
           }
-          self.invalidateSession()
-          self.dispatch(.sessionCompleted)
         }
       } catch {
-        await MainActor.run {
-          guard !Task.isCancelled, self.isCurrentSession(generation) else { return }
-          self.overlay.showErrorAndHide(self.shortMessage(for: error))
-          self.invalidateSession()
-          self.dispatch(.sessionCompleted)
+        guard !Task.isCancelled, self.isCurrentSession(generation) else { return }
+        self.overlay.showErrorAndHide(self.shortMessage(for: error))
+      }
+      self.invalidateSession()
+      self.dispatch(.sessionCompleted)
+    }
+  }
+
+  @MainActor private func runAgent(_ prompt: String) async {
+    do {
+      let generation = sessionGeneration
+      // Only skip review if the user opted in before recording and still allows it at handoff.
+      let autoApprove = sessionAutoApprove && DictationSettings.autoApproveAgentCommands
+      let session = try await AgentPromptSession(prompt: prompt, autoApprove: autoApprove)
+      guard !Task.isCancelled, isCurrentSession(generation) else { session.stop(); return }
+      let cancel: () -> Void = { [weak session] in session?.cancel() }
+      cancelAgent = cancel
+      defer {
+        session.stop()
+        if generation == sessionGeneration { cancelAgent = nil }
+      }
+      overlay.showAgent(.running(prompt), cancel: cancel)
+      while !Task.isCancelled {
+        let event = try await session.next()
+        guard !Task.isCancelled, isCurrentSession(generation) else { return }
+        switch event {
+        case .finished:
+          overlay.showAgent(.response(event))
+          return
+        case .approval, .choose:
+          overlay.showAgent(.response(event), cancel: cancel) { [weak self, weak session] answer in
+            guard let self, let session, self.isCurrentSession(generation) else { return }
+            do {
+              try session.answer(answer)
+              self.overlay.showAgent(.running(prompt), cancel: cancel)
+            } catch {
+              self.deactivate()
+              self.overlay.showAgentError(error)
+            }
+          }
         }
       }
+    } catch {
+      guard !Task.isCancelled else { return }
+      overlay.showAgentError(error)
     }
   }
 
@@ -471,7 +559,7 @@ public final class DictationController {
 
   private var isPreviewableState: Bool {
     switch machine.state {
-    case .holdRecording, .toggleActive: return true
+    case .holdRecording, .toggleActive, .agentRecording: return true
     default: return false
     }
   }

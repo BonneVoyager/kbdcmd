@@ -112,7 +112,18 @@ class SettingsStore: ObservableObject {
   }
 
   @Published var transcribeShortcut: TranscribeShortcut {
-    didSet { DictationController.shared.transcribeShortcut = transcribeShortcut }
+    didSet {
+      DictationController.shared.transcribeShortcut = transcribeShortcut
+      if transcribeShortcut.conflictsWithAgentPrompt { agentShortcutEnabled = false }
+    }
+  }
+
+  @Published var agentShortcutEnabled = DictationController.shared.agentShortcutEnabled {
+    didSet { DictationController.shared.agentShortcutEnabled = agentShortcutEnabled }
+  }
+
+  @Published var autoApproveAgentCommands = DictationSettings.autoApproveAgentCommands {
+    didSet { DictationSettings.autoApproveAgentCommands = autoApproveAgentCommands }
   }
 
   @Published var shortcutBehavior: DictationSettings.ShortcutBehavior {
@@ -864,7 +875,15 @@ struct SettingsView: View {
       }
       .disabled(!settings.dictationEnabled)
       rowDivider
-      settingRow("Cancel shortcut", detail: "Discard a recording without inserting text.") {
+      toggleRow("Dictate agent commands", detail: agentShortcutDescription, isOn: $settings.agentShortcutEnabled)
+        .disabled(!settings.dictationEnabled || settings.transcribeShortcut.conflictsWithAgentPrompt)
+      rowDivider
+      toggleRow("Auto-approve agent commands",
+        detail: "Skip confirmation for spoken commands, including clicks, typing and opening websites.",
+        isOn: $settings.autoApproveAgentCommands)
+        .disabled(!settings.dictationEnabled || !settings.agentShortcutEnabled || settings.transcribeShortcut.conflictsWithAgentPrompt)
+      rowDivider
+      settingRow("Cancel shortcut", detail: "Discard a recording or stop an agent command.") {
         Picker("Cancel shortcut", selection: $settings.cancelShortcut) {
           ForEach(DictationSettings.CancelShortcut.allCases) { shortcut in
             Text(shortcut.label).tag(shortcut)
@@ -947,6 +966,17 @@ struct SettingsView: View {
     } message: {
       Text("Kbdcmd will stop the CLI daemon, back up its launch agent, and set the menu bar app to start when you log in.")
     }
+  }
+
+  private var agentShortcutDescription: String {
+    let keys = TranscribeShortcut.agentPrompt.label
+    if settings.transcribeShortcut.conflictsWithAgentPrompt {
+      return "Change the transcribe shortcut to free up \(keys) for agent commands."
+    }
+    guard FileManager.default.isExecutableFile(atPath: AgentPromptSession.installedExecutable.path) else {
+      return "To use \(keys), run make agent-install in the Kbdcmd project first."
+    }
+    return "Hold \(keys) to speak a command. Release to run it."
   }
 
   private var transcribeShortcutRow: some View {

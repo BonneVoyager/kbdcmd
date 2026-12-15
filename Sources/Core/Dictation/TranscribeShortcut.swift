@@ -1,8 +1,15 @@
+import Carbon
 import CoreGraphics
 import Foundation
 
 public struct TranscribeShortcut: Codable, Equatable {
   public static let fn = TranscribeShortcut()
+  public static let agentPrompt = TranscribeShortcut(
+    keyCode: UInt16(kVK_Space), flags: [.maskControl, .maskShift], keyName: "Space")!
+
+  public var conflictsWithAgentPrompt: Bool {
+    keyCode == Self.agentPrompt.keyCode && modifierMask == Self.agentPrompt.modifierMask
+  }
 
   public let keyCode: UInt16?
   private let modifierMask: UInt64

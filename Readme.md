@@ -47,6 +47,8 @@ Open **Settings…** from the Kbdcmd menu bar icon. Under **General**, turn on *
 
 ## Experimental Mac agent
 
+To [speak a command](AgentDevelopment/README.md#speak-a-command), run `make agent-install` and enable **Settings → Dictation → Recording → Dictate agent commands** in the updated app. Hold **Control + Shift + Space**, say “Open Calculator” and release. Ordinary dictation still inserts text. By default, the overlay asks before actions such as typing or opening a website. Turn on **Auto-approve agent commands** in the same section to skip these prompts for future voice commands.
+
 The [agent development guide](AgentDevelopment/README.md) covers a separate local Swift CLI. Start with a simulation that leaves your apps untouched.
 
 ```sh

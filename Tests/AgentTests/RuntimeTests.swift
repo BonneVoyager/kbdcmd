@@ -172,6 +172,44 @@ import Testing
     #expect(computer.actions.isEmpty)
   }
 
+  @Test func openBareDomainInSafariUsesHTTPSAndVerifiesOnce() async throws {
+    let safari = try FixtureComputer(data: Data(#"{"app":"Safari"}"#.utf8))
+    let plan = try await Planner.plan("Open apple.com in Safari")
+    let url = try #require(URL(string: "https://apple.com"))
+    #expect(plan.command == .openWebsite(url, browser: .safari))
+    #expect(plan.command.needsApproval)
+    var trace: [String] = []
+    let result = await AgentRuntime(computer: safari, autoApprove: true, trace: { trace.append($0) }).run(plan)
+    #expect(result.status == .success)
+    #expect(safari.actions == [.navigate(url, browser: .safari)])
+    #expect(trace.contains("auto_approved"))
+    #expect(trace.contains("verify"))
+  }
+
+  @Test func safariVerifiesTheWWWHomepageButRejectsUnrelatedRedirects() async throws {
+    let plan = try await Planner.plan("Open apple.com in Safari")
+    let home = try #require(URL(string: "https://apple.com"))
+    let www = try #require(URL(string: "https://www.apple.com/"))
+    #expect(!home.matchesWebAddress(www))
+    for (landing, expected) in [
+      ("https://www.apple.com/", Status.success),
+      ("https://www.apple.com.example.org/", .verificationFailed),
+      ("https://other.apple.com/", .verificationFailed),
+      ("http://www.apple.com/", .verificationFailed),
+      ("https://www.apple.com:9443/", .verificationFailed),
+      ("https://www.apple.com/store", .verificationFailed),
+      ("https://www.apple.com/?q=test", .verificationFailed),
+      ("https://www.apple.com/#offer", .verificationFailed)
+    ] {
+      let safari = try FixtureComputer(data: Data(#"""
+        {"app":"Safari","afterPage":{"url":"\#(landing)","controls":[]}}
+        """#.utf8))
+      let result = await AgentRuntime(computer: safari, autoApprove: true).run(plan)
+      #expect(result.status == expected, "Unexpected verification for \(landing)")
+      #expect(safari.actions.count == 1)
+    }
+  }
+
   @Test func externalURLNeedsApprovalAndIsVerified() async throws {
     let safari = try FixtureComputer(data: Data(#"{"app":"Safari"}"#.utf8))
     let plan = try await Planner.plan("Open https://www.apple.com/ in Safari")

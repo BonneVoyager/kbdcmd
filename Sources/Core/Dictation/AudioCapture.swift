@@ -39,6 +39,8 @@ final class AudioCapture {
   // Unlike the sample buffer, this counter survives the reset when a double tap starts recording.
   private var totalFrames = 0
   private var activeGeneration: UInt?
+  private var paused = false
+  private var skipAfterPause = false
   private var lock = os_unfair_lock_s()
 
   private static let targetFormat = AVAudioFormat(
@@ -82,6 +84,8 @@ final class AudioCapture {
   func stop(_ completion: (([Float]) -> Void)? = nil) {
     os_unfair_lock_lock(&lock)
     activeGeneration = nil
+    paused = false
+    skipAfterPause = false
     let collected = completion == nil ? [] : samples
     samples = []
     os_unfair_lock_unlock(&lock)
@@ -93,6 +97,14 @@ final class AudioCapture {
         DispatchQueue.main.async { completion(collected) }
       }
     }
+  }
+
+  func setPaused(_ value: Bool) {
+    os_unfair_lock_lock(&lock)
+    // The first input buffer after release can still contain the end of the command.
+    skipAfterPause = paused && !value
+    paused = value
+    os_unfair_lock_unlock(&lock)
   }
 
   func snapshot() -> [Float] {
@@ -300,6 +312,11 @@ final class AudioCapture {
       return
     }
     totalFrames += frameCount
+    if paused || skipAfterPause {
+      skipAfterPause = false
+      os_unfair_lock_unlock(&lock)
+      return
+    }
     samples.append(contentsOf: UnsafeBufferPointer(start: channelData[0], count: frameCount))
     os_unfair_lock_unlock(&lock)
 

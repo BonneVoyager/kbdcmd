@@ -77,6 +77,26 @@ struct AudioCaptureTests {
     #expect(capture.isRunning)
   }
 
+  @Test func handsFreeRecordingOmitsTheCommandAndTheBufferStraddlingKeyRelease() throws {
+    let input = Input()
+    let capture = input.makeCapture()
+    capture.start(generation: 1)
+    defer {
+      capture.stop()
+      input.queue.sync {}
+    }
+
+    try input.deliverAudio()
+    capture.setPaused(true)
+    try input.deliverAudio()
+    capture.setPaused(false)
+    try input.deliverAudio()
+    #expect(capture.snapshot().count == 16_000)
+    try input.deliverAudio()
+    #expect(capture.snapshot().count == 32_000)
+    #expect(input.starts == 1)
+  }
+
   @Test func stalledInputRestartsEvenIfStillConfigured() async {
     let input = Input()
     input.configured = true

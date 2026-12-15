@@ -10,6 +10,7 @@
   {"id":"finder-menu", "fixture":"finder", "task":"Where is Show Sidebar in Finder?", "expected":"success", "route":"findMenu", "items":["View → Show Sidebar"]},
   {"id":"finder-permission", "fixture":"denied", "task":"List Finder folder", "expected":"permission_denied", "partial":false},
   {"id":"safari-open", "fixture":"safari", "task":"Open Safari", "expected":"success", "route":"openApp"},
+  {"id":"safari-domain", "fixture":"safari", "task":"Open apple.com in Safari", "expected":"success", "route":"openWebsite"},
   {"id":"safari-address", "fixture":"safari", "task":"Open https://www.apple.com/ in Safari", "expected":"success", "route":"openWebsite"},
   {"id":"safari-denied", "fixture":"safari", "task":"Visit https://www.apple.com/", "approve":false, "expected":"denied", "partial":false},
   {"id":"safari-file", "fixture":"safari", "task":"Open file:///tmp/test", "expected":"unsupported"},

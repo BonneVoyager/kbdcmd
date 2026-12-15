@@ -5,6 +5,55 @@ import Testing
 struct FnStateMachineTests {
   var machine = FnStateMachine()
 
+  @Test(arguments: DictationSettings.InsertMode.allCases)
+  mutating func onlyTheAgentGestureCanDeliverACommand(_ mode: DictationSettings.InsertMode) {
+    let replacements = WordReplacements([
+      WordReplacement(variants: ["nots"], replacement: "Notes")
+    ], for: .dictation)
+    let speech = "Open nots."
+    _ = pressFn(downAt: 0, upAt: 1)
+    // Insertion runs its normal replacement and formatting pass at the cursor.
+    #expect(machine.delivery(for: speech, mode: mode, replacements: replacements) == .insert(speech, mode))
+    send(.sessionCompleted, at: 2)
+    send(.agentDown, at: 3)
+    send(.agentUp, at: 4)
+    #expect(machine.delivery(for: speech, mode: mode, replacements: replacements) == .agent("Open Notes."))
+    #expect(machine.delivery(for: "  ", mode: mode, replacements: replacements) == .noSpeech)
+    send(.keyDown(keyCode: machine.config.cancelKeyCode), at: 4.1)
+    #expect(machine.delivery(for: speech, mode: mode, replacements: replacements) == nil)
+  }
+
+  @Test mutating func agentShortcutAlwaysHoldsToSpeakEvenWithToggleDictation() {
+    machine.config.shortcutBehavior = .toggle
+    let press = send(.agentDown, at: 0)
+    #expect(press.effects.contains(.startCapture))
+    #expect(machine.isAgentSession)
+    #expect(send(.agentDown, at: 0.1).effects.isEmpty)
+    #expect(send(.fnUp, at: 0.9).effects.isEmpty)
+    let release = send(.agentUp, at: 1.5)
+    #expect(release.effects.contains(.finishAgentPrompt))
+    #expect(!release.effects.contains(.finishHoldSession))
+    #expect(send(.agentUp, at: 1.6).effects.isEmpty)
+    #expect(machine.isAgentSession)
+    send(.sessionCompleted, at: 2)
+    #expect(machine.state == .idle)
+    #expect(!machine.isAgentSession)
+  }
+
+  @Test(arguments: [
+    FnStateMachine.Event.keyDown(keyCode: 111), .keyDown(keyCode: 8), .maxSessionTimerFired, .agentUp
+  ]) mutating func cancelledOrAccidentalAgentGestureCannotSubmitOrPaste(_ event: FnStateMachine.Event) {
+    machine.config.cancelKeyCode = 111
+    send(.agentDown, at: 0)
+    let stop = send(event, at: event == .agentUp ? 0.1 : 301)
+    #expect(stop.effects.contains(.discardCapture))
+    #expect(stop.effects.contains(.hideOverlay))
+    #expect(machine.state == .idle)
+    #expect(send(.agentUp, at: 302).effects.isEmpty)
+    #expect(pressFn(downAt: 303, upAt: 304).effects.contains(.finishHoldSession))
+    #expect(!machine.isAgentSession)
+  }
+
   @Test mutating func fnWithoutModelShowsSetupOnlyAfterRelease() {
     let press = machine.handle(.fnDown, at: 0, modelAvailable: false)
     #expect(press.effects.isEmpty)
@@ -13,6 +62,38 @@ struct FnStateMachineTests {
     #expect(send(.fnUp, at: 2).effects == [.showModelUnavailable])
     #expect(machine.state == .idle)
     #expect(send(.fnDown, at: 3).effects.contains(.startCapture))
+  }
+
+  @Test mutating func escapeCanStillCancelAReleasedAgentPrompt() {
+    send(.agentDown, at: 0)
+    send(.agentUp, at: 2)
+    let escape = send(.keyDown(keyCode: 53), at: 2.1)
+    #expect(escape.consumeEvent)
+    #expect(escape.effects.contains(.discardCapture))
+    #expect(machine.state == .idle)
+    #expect(pressFn(downAt: 3, upAt: 5).effects.contains(.finishHoldSession))
+  }
+
+  @Test mutating func agentKeyDuringHandsFreeDictationExcludesTheCommandAndResumesTheSameRecording() {
+    machine.config.shortcutBehavior = .toggle
+    _ = pressFn(downAt: 0, upAt: 0.1)
+    let active = machine.state
+    #expect(send(.agentDown, at: 1).effects == [.pauseDictation])
+    #expect(send(.agentUp, at: 3).effects == [.resumeDictation])
+    #expect(machine.state == active)
+    #expect(!machine.isAgentSession)
+    #expect(send(.fnDown, at: 4).effects.contains(.finishToggleSession))
+  }
+
+  @Test(arguments: [false, true])
+  mutating func overlappingHoldShortcutsNeverPasteCommandSpeech(_ alreadyRecording: Bool) {
+    send(.fnDown, at: 0)
+    if alreadyRecording { send(.holdTimerFired, at: 0.2) }
+    let overlap = send(.agentDown, at: 0.3)
+    #expect(overlap.effects.contains(.discardCapture))
+    #expect(send(.fnUp, at: 2).effects.isEmpty)
+    #expect(send(.agentUp, at: 3).effects.isEmpty)
+    #expect(machine.state == .idle)
   }
 
   @Test mutating func fnComboWithoutModelDoesNotShowSetup() {

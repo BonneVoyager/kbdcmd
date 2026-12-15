@@ -165,7 +165,7 @@ public struct RunLimits {
         guard openIfNeeded else {
           throw AgentError(.unsupported, "Open \(app.rawValue) first, or ask to open the app and click the button.")
         }
-        try await bringForward(app, for: command, approval: "Open \(app.rawValue) to look for “\(title)”? Return to this terminal to review the button separately.")
+        try await bringForward(app, for: command, approval: "Open \(app.rawValue) to look for “\(title)”? You’ll review the button separately.")
       }
       // Resolve before approval, while the terminal is still in front. Never
       // replace this handle with a different matching control after activation.
@@ -239,7 +239,7 @@ public struct RunLimits {
       }
       if case .clarify(let target, let labels, let bind) = state {
         guard !autoApprove, let clarify else {
-          throw AgentError(.ambiguousTarget, "Several search boxes match. Name the box explicitly or use an interactive terminal without --auto-approve.")
+          throw AgentError(.ambiguousTarget, "Several search boxes match. Include the exact name of the search box in your command.")
         }
         try charge(UIAction.askUser.rawValue)
         guard let index = try await clarify(target, labels) else { throw AgentError(.cancelled, "No target selected.") }

@@ -330,7 +330,9 @@ import Foundation
       case .web: throw AgentError.stale
       case .navigate(let url, let browser):
         guard address == url else { return .pending }
-        guard browser.isBrave else { return .verified }
+        guard browser.isBrave else {
+          return url.matchesSafariNavigation(fixture.afterPage?.url ?? url) ? .verified : .pending
+        }
         guard let page else { return .navigation(.documentMissing) }
         do { return try document(on: page).verification(of: url) }
         catch let loading as PageNotReady { return .navigation(loading.observation) }

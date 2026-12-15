@@ -270,6 +270,11 @@ private struct ProposedTask: TaskPlanner {
     let url = "https://example.test/x;a?message=then"
     let page = try await Planner.plan("Open Notes then open " + url)
     #expect(page.command == .workflow([.open(.notes), .openWebsite(try #require(URL(string: url)))]))
+    for domain in ["1.example.test/x;a?message=then", "example.test/store?discount=10!"] {
+      let site = try #require(URL(string: "https://\(domain)"))
+      let plan = try await Planner.plan("Open Notes then visit \(domain)")
+      #expect(plan.command == .workflow([.open(.notes), .openWebsite(site)]))
+    }
   }
 
   @Test func previewsMarkSeparateApprovalsAndIndentTheTextUnderItsGoal() async throws {
