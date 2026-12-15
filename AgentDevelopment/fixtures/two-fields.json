@@ -1,0 +1,7 @@
+{
+  "app":"Cedar", "bundleIdentifier":"test.example.cedar",
+  "controls":[
+    {"role":"searchField","label":"Search projects","enabled":true,"writable":true,"value":""},
+    {"role":"searchField","label":"Search people","enabled":true,"writable":true,"value":""}
+  ]
+}

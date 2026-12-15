@@ -4,7 +4,7 @@ import AgentKit
 import FoundationModels
 #endif
 
-public struct ApplePlanner: ModelProvider, StepPlanner {
+public struct ApplePlanner: TaskPlanner, StepPlanner {
   private let instructions: String
 
   public init(instructions: String) {
@@ -49,29 +49,65 @@ public struct ApplePlanner: ModelProvider, StepPlanner {
     return step
   }
 
+  public func chooseControl(for context: ControlContext) async throws -> String {
+    let decision = context.decision
+    let options = context.references.map { "\($0.id) \($0.action.rawValue) \($0.role?.rawValue ?? "observation")" }
+    let input = """
+      Completed goals: \(context.completed.map(\.rawValue).joined(separator: ", "))
+      Goal: \(decision.goal.rawValue) in \(decision.app)
+      Constraint: \(context.constraint)
+      Steps taken this goal: \(decision.history.map(\.rawValue).joined(separator: ", "))
+      Observed: \(decision.facts.map(\.rawValue).joined(separator: ", "))
+      Current references:
+      \(options.joined(separator: "\n"))
+      Which one reference advances this goal?
+      """
+    return try await choose(from: context.references.map(\.id) + ["stop"], input: input)
+  }
+
+  public func proposeGoals(for request: String, choices: [String]) async throws -> [String] {
+    let input = """
+      Request: \(request)
+      Available goals: \(choices.joined(separator: ", "))
+      What sequence satisfies the whole request?
+      """
+    return try await generate(from: choices + ["clarify", "unsupported"], input: input, sequence: true)
+  }
+
   private static var invalidProposal: AgentError {
     AgentError(.modelUnavailable, "The on-device model did not return a supported action.")
   }
 
   private func choose(from names: [String], input: String) async throws -> String {
+    let values = try await generate(from: names, input: input, sequence: false)
+    guard let name = values.first else { throw Self.invalidProposal }
+    return name
+  }
+
+  private func generate(from names: [String], input: String, sequence: Bool) async throws -> [String] {
     try Task.checkCancellation()
     if let reason = Self.unavailableReason { throw AgentError(.modelUnavailable, reason) }
     #if canImport(FoundationModels)
     if #available(macOS 26, *) {
       do {
         let options = DynamicGenerationSchema(name: "Action", anyOf: names)
+        let key = sequence ? "goals" : "action"
+        let output = sequence
+          ? DynamicGenerationSchema(arrayOf: options, minimumElements: 1, maximumElements: Planner.maximumGoals)
+          : options
         let proposal = DynamicGenerationSchema(name: "Proposal", properties: [
-          .init(name: "action", schema: options)
+          .init(name: key, schema: output)
         ])
         let schema = try GenerationSchema(root: proposal, dependencies: [])
         let session = LanguageModelSession(model: SystemLanguageModel.default, instructions: instructions)
         #if compiler(>=6.4)
-        let generation = GenerationOptions(samplingMode: .greedy, maximumResponseTokens: 48)
+        let generation = GenerationOptions(samplingMode: .greedy, maximumResponseTokens: sequence ? 128 : 48)
         #else
-        let generation = GenerationOptions(sampling: .greedy, maximumResponseTokens: 48)
+        let generation = GenerationOptions(sampling: .greedy, maximumResponseTokens: sequence ? 128 : 48)
         #endif
         let response = try await session.respond(to: Prompt(input), schema: schema, options: generation)
-        return try response.content.value(String.self, forProperty: "action")
+        if sequence { return try response.content.value([String].self, forProperty: key) }
+        return [try response.content.value(String.self, forProperty: key)]
       } catch {
         try Task.checkCancellation()
         // Framework diagnostics can contain the user's request.

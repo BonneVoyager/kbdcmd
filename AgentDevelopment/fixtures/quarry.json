@@ -1,0 +1,6 @@
+{
+  "app":"Quarry Journal", "bundleIdentifier":"test.example.quarry",
+  "menus":[["File","Search"],["Edit","Find","Find…"]],
+  "controls":[{"role":"editor","enabled":true,"focused":true}],
+  "afterPress":[{"role":"textField","label":"Search notes","enabled":true,"writable":true,"value":""}]
+}

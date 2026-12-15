@@ -62,6 +62,14 @@ public class AXTree {
       var values: CFArray?
       let result = AXUIElementCopyAttributeValues(element, attribute as CFString, 0, firstOnly ? 1 : count + 1, &values)
       if result == .attributeUnsupported || result == .noValue { return [] }
+      if result == .illegalArgument {
+        // Index zero can be out of range on a leaf. Only an independent,
+        // successful count can distinguish an empty list from a failed read.
+        var length: CFIndex = 0
+        if AXUIElementGetAttributeValueCount(element, attribute as CFString, &length) == .success, length == 0 {
+          return []
+        }
+      }
       guard result == .success, let children = values as? [AXUIElement] else {
         // A failed read could hide a second matching control.
         truncated = true

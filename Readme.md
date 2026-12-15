@@ -52,17 +52,27 @@ The [agent development guide](AgentDevelopment/README.md) covers a separate loca
 ```sh
 make agent
 .build/debug/kbdcmd-agent --fixture notes "Inspect Notes"
+.build/debug/kbdcmd-agent --fixture notes --trace 'Open Notes and search for "quarterly report"'
 .build/debug/kbdcmd-agent --fixture textedit --trace "Show Find in TextEdit"
 .build/debug/kbdcmd-agent --fixture textedit-visible --trace "Show Find in TextEdit"
 .build/debug/kbdcmd-agent --fixture chatgpt --trace 'Click "New Chat" in ChatGPT'
+.build/debug/kbdcmd-agent --fixture maple --trace 'Open Maple Studio and put "quarterly report" in the search box'
+.build/debug/kbdcmd-agent --fixture harbor,textedit 'Read the "Project" field in Harbor Desk then copy it to a new TextEdit document'
 .build/debug/kbdcmd-agent --fixture brave --trace 'Type "kbdcmd" into the search box in Brave'
+.build/debug/kbdcmd-agent --fixture brave-blank --auto-approve --trace 'Inspect the page in Brave then type "kbdcmd" into the search box'
+.build/debug/kbdcmd-agent --dry-run "List Finder folder then put the results in TextEdit"
+.build/debug/kbdcmd-agent --fixture finder,textedit "List Finder folder then put the results in TextEdit"
 ```
 
-Add `--planner apple` to let Apple Intelligence choose the next step from the observed controls. Run `make agent-test` for the isolated Swift tests and `make agent-smoke` for the simulated tasks. Edit the prompts, fixtures or scenarios and rerun the executable directly. These files are read at runtime.
+For [multi-step tasks](AgentDevelopment/README.md#plan-a-task-across-apps), join up to six goals with `then` or describe a supported outcome to Apple Intelligence. Preview the order with `--dry-run`. A failed step stops the task and leaves earlier changes in place.
 
-For installed third-party apps, start with `List apps` and `Inspect <app>` to see exposed controls. The agent can press one named native button after interactive approval. [Review the live test instructions](AgentDevelopment/README.md#press-a-button-in-another-app) before trying this on your Mac.
+Opening built-in apps and inspecting controls run without a prompt. Third-party launches, reading a named field, changing controls, writes and web actions ask for approval by default. Use [`--auto-approve`](AgentDevelopment/README.md#choose-when-to-confirm) for a trusted request to skip those prompts for that run. macOS permissions, target checks and verification still apply.
 
-Use `Inspect page in Brave` to list search boxes, buttons and links on the active HTTPS page. [Brave page commands](AgentDevelopment/README.md#use-a-website-in-brave) require approval before entering text, pressing a control or opening an address. Filling a search box leaves Enter to you. Some sites send suggestions as soon as the text changes.
+Add `--planner apple` to let Apple Intelligence choose the next step from the observed controls. Run `make agent-test` for the isolated Swift tests, `make agent-smoke` for fast simulations or `make agent-smoke-apple` to exercise all five suites with the on-device model. Edit the prompts, fixtures or scenarios and rerun the executable directly. These files are read at runtime.
+
+For installed third-party apps, start with `List apps` and `Inspect <app>`. The [native controls guide](AgentDevelopment/README.md#work-with-native-controls) covers search, text fields, switches, dropdowns, rows, scrolling and menus. The agent can reveal a hidden search box with a button or Find menu. `Type` and `Fill` leave the query unsubmitted. `Search Notes for "quarterly report"` or a trailing `and search` asks the agent to verify and submit the query through the native field.
+
+Use `Inspect page in Brave` to list search boxes, buttons and links on the active HTTPS page. [Search input](AgentDevelopment/README.md#use-a-website-in-brave) uses the current page or opens Brave Search if Brave is closed or blank. The agent leaves Enter to you. A site may receive the text as soon as the box changes.
 
 ## Dictation
 

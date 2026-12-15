@@ -44,7 +44,7 @@ struct Runner {
   func run() async -> Int32 {
     do {
       if options.doctor {
-        let promptReady = ["planner.txt", "page.txt", "next-step.txt"].allSatisfy {
+        let promptReady = ["planner.txt", "page.txt", "next-step.txt", "task-plan.txt", "intent.txt", "controls.txt"].allSatisfy {
           (try? Development.prompt(path: nil, filename: $0)) != nil
         }
         let model = ApplePlanner.unavailableReason ?? (promptReady ? "Available" : "Missing planner prompts. Run make agent-install.")
@@ -83,13 +83,23 @@ struct Runner {
     } else {
       let message = TerminalText.escapeControls(outcome.message, preservingLayout: options.dryRun)
       let prefix = mode == "fixture" ? "[simulation] " : ""
+      if !options.dryRun, let steps = outcome.steps {
+        for (index, step) in steps.enumerated() where step.status == .success {
+          print("\(prefix)\(index + 1). \(TerminalText.escapeControls(step.message))")
+          for item in step.items { print("   \(TerminalText.escapeControls(item))") }
+        }
+      }
       if outcome.status == .success || outcome.status == .preview {
         print("\(prefix)\(options.dryRun ? "[preview] " : "")\(message)")
         for item in outcome.items { print("  \(TerminalText.escapeControls(item))") }
         if outcome.partial { print("Results are incomplete.") }
       } else {
         diagnostic("\(prefix)[\(outcome.status.rawValue)] \(message)")
-        if outcome.partial { diagnostic("An action may have taken effect. Check the result before retrying.") }
+        // A workflow can be partial solely because earlier goals succeeded.
+        // Those verified steps are already printed above.
+        if outcome.steps?.last?.partial ?? outcome.partial {
+          diagnostic("An action may have taken effect. Check the result before retrying.")
+        }
       }
     }
     switch outcome.status {
@@ -104,31 +114,39 @@ struct Runner {
     return LocalPlanner(promptPath: options.prompt)
   }
 
-  func runTask(_ request: String, model: LocalPlanner?, fixture: FixtureComputer?,
+  func runTask(_ request: String, model: LocalPlanner?, fixture: FixtureWorkspace?,
                approveSimulation: Bool = true, onSuggestion: @escaping (Route) -> Void = { _ in }) async -> Outcome {
     let worker = Task { @MainActor in
       do {
         // A simulation resolves only its synthetic target and the built-in
         // vocabulary. Never consult real installed apps for a fixture.
-        let additionalApps = fixture.map { [$0.app] } ?? MacComputer.thirdPartyApps
+        let additionalApps = fixture?.apps ?? MacComputer.thirdPartyApps
         let plan = try await Planner.plan(request, model: model, forceModel: options.planner == .apple,
                                           additionalApps: additionalApps) { route in
           onSuggestion(route)
           if options.trace { diagnostic("[agent] model suggested \(route.rawValue)") }
         }
         if options.trace { diagnostic("[agent] route \(plan.command.route.rawValue)") }
-        if options.dryRun { return Outcome(.preview, plan.command.preview, route: plan.command.route) }
+        if options.dryRun { return plan.command.previewOutcome(autoApprove: options.autoApprove) }
         let computer: any Computer
         let approve: AgentRuntime.Approval
         if let fixture {
           computer = fixture
           approve = { _, _ in approveSimulation }
         } else {
+          if plan.command.route == .workflow && plan.command.needsApproval && !options.autoApprove {
+            guard Self.canConfirm else {
+              return Outcome(.approvalRequired, Self.approvalGuidance, route: .workflow, steps: [])
+            }
+            diagnostic("Return to this terminal to review each action that needs approval.")
+          }
           computer = MacComputer()
           approve = Self.confirm
         }
-        let stepPlanner = options.planner == .apple || plan.confirmInterpretation ? model : nil
-        let runtime = AgentRuntime(computer: computer, stepPlanner: stepPlanner, trace: { name in
+        let stepPlanner = options.planner == .apple || plan.isInferred ? model : nil
+        let clarify: AgentRuntime.Clarification? = fixture == nil && Self.canConfirm ? Self.chooseSearchBox : nil
+        let runtime = AgentRuntime(computer: computer, stepPlanner: stepPlanner,
+                                   autoApprove: options.autoApprove && approveSimulation, clarify: clarify, trace: { name in
           if options.trace { diagnostic("[agent] \(name)") }
         }, approve: approve)
         return await runtime.run(plan)
@@ -152,21 +170,38 @@ struct Runner {
     }
     if worker.isCancelled && !Task.isCancelled {
       return Outcome(.timeout, "The task timed out.", route: result.route, calls: result.calls,
-                     partial: result.partial, decisions: result.decisions)
+                     partial: result.partial, decisions: result.decisions, steps: result.steps)
     }
     return result
   }
 
+  private static var canConfirm: Bool { isatty(STDIN_FILENO) == 1 && isatty(STDERR_FILENO) == 1 }
+  private static let approvalGuidance = "Review this request in an interactive terminal, or use --auto-approve for a trusted task."
+
   private static func confirm(_ preview: String, target: String) async throws -> Bool {
-    guard isatty(STDIN_FILENO) == 1, isatty(STDERR_FILENO) == 1 else {
-      throw AgentError(.approvalRequired, "Run this command in an interactive terminal to review and approve it.")
-    }
+    guard canConfirm else { throw AgentError(.approvalRequired, approvalGuidance) }
     diagnostic("\nTarget  \(TerminalText.quoteField(target))")
-    diagnostic("Request  \(TerminalText.quoteField(preview))")
+    let lines = preview.components(separatedBy: "\n").map(TerminalText.quoteField)
+    diagnostic("Request  " + lines.joined(separator: "\n         "))
     diagnostic("Type yes to confirm. Anything else cancels.")
+    return try await answer() == "yes"
+  }
+
+  private static func chooseSearchBox(_ target: String, labels: [String]) async throws -> Int? {
+    diagnostic("\nTarget  \(TerminalText.quoteField(target))")
+    diagnostic("Which search box should I use?")
+    for (index, label) in labels.enumerated() {
+      diagnostic("  \(index + 1). \(TerminalText.quoteField(label))")
+    }
+    diagnostic("Enter a number to choose. Anything else cancels. You’ll review the text separately.")
+    guard let input = try await answer(), let number = Int(input), (1...labels.count).contains(number) else { return nil }
+    return number - 1
+  }
+
+  private static func answer() async throws -> String? {
     var descriptor = pollfd(fd: STDIN_FILENO, events: Int16(POLLIN), revents: 0)
     while poll(&descriptor, 1, 0) == 0 { try await Task.sleep(for: .milliseconds(50)) }
     try Task.checkCancellation()
-    return descriptor.revents & Int16(POLLIN) != 0 && readLine() == "yes"
+    return descriptor.revents & Int16(POLLIN) != 0 ? readLine() : nil
   }
 }

@@ -45,20 +45,17 @@ import Testing
     #expect(computer.notes.isEmpty)
   }
 
-  @Test func modelInterpretationRequiresApprovalEvenToFocus() async throws {
+  @Test func inferredBuiltInActivationNeedsNoApproval() async throws {
     let computer = try notes()
-    let plan = Plan(command: .open(.notes), confirmInterpretation: true)
-    let outcome = await AgentRuntime(computer: computer, approve: { preview, _ in
-      #expect(preview.contains("Notes"))
-      return false
-    }).run(plan)
-    #expect(outcome.status == .denied)
-    #expect(computer.actions.isEmpty)
+    let plan = Plan(command: .open(.notes), isInferred: true)
+    let outcome = await AgentRuntime(computer: computer).run(plan)
+    #expect(outcome.status == .success)
+    #expect(computer.actions == [.activate(.notes)])
   }
 
   @Test func fixtureMismatchExplainsBothAppsBeforeApproval() async throws {
     let computer = try notes()
-    let plan = Plan(command: .open(.textEdit), confirmInterpretation: true)
+    let plan = Plan(command: .open(.textEdit), isInferred: true)
     let outcome = await AgentRuntime(computer: computer).run(plan)
     #expect(outcome.status == .unsupported)
     #expect(outcome.message.contains("Notes"))

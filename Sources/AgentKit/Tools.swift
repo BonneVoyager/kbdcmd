@@ -7,9 +7,11 @@ import Foundation
   func runningApps() throws -> [AgentApp]
   func activity(of app: AgentApp) throws -> AppActivity
   func inspect(_ app: AgentApp, matching title: String?) throws -> InterfaceSummary
-  func inspectPage(_ app: AgentApp, matching title: String?) throws -> PageSummary
+  func inspectPage(_ app: AgentApp, matching title: String?, searchOnly: Bool) throws -> PageSummary
+  func controls(in app: AgentApp, for goal: NativeGoal) throws -> ControlSession
   func observeControl(_ goal: ControlGoal, includingMenus: Bool) throws -> ObservedControl
   func menuPaths(in app: AgentApp, matching title: String) throws -> [String]
+  func listMenus(in app: AgentApp, section: String?) throws -> [String]
   func currentFolder() throws -> Folder
   func prepare(_ change: Change) throws -> PreparedStep
   func waitForChange() async throws
@@ -92,12 +94,16 @@ package extension URL {
 @MainActor public final class PreparedStep {
   public enum Check {
     case pending
+    case navigation(NavigationObservation)
+    case arrived(VerifiedNavigation)
     case verified
     case next(PreparedStep)
   }
 
   public let target: String
   public let source: UIFact?
+  var pageIdentity: PageIdentity?
+  var usedFieldQuery = false
   private var execute: (@MainActor () throws -> Void)?
   private let check: @MainActor () throws -> Check
 

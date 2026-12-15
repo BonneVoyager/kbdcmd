@@ -1,0 +1,11 @@
+{
+  "app": "Brave Browser",
+  "bundleIdentifier": "com.brave.Browser",
+  "page": { "url": "brave://newtab/", "controls": [] },
+  "afterPage": {
+    "url": "https://search.brave.com/",
+    "controls": [
+      {"role": "textArea", "label": "Search", "enabled": true, "writable": true, "value": ""}
+    ]
+  }
+}

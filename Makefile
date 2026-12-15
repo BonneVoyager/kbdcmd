@@ -1,5 +1,5 @@
 .PHONY: build build-cli install setup setup-regrant update clean reset-permissions signing-cert
-.PHONY: agent agent-check agent-test agent-smoke agent-install
+.PHONY: agent agent-check agent-test agent-smoke agent-smoke-apple agent-install
 
 build:
 	./bundle.sh
@@ -15,6 +15,13 @@ agent-test:
 
 agent-smoke: agent
 	.build/debug/kbdcmd-agent --scenarios AgentDevelopment/scenarios/tasks.json --planner rules
+	.build/debug/kbdcmd-agent --scenarios AgentDevelopment/scenarios/universal.json --planner rules
+
+agent-smoke-apple: agent
+	@set -e; for suite in tasks universal planning language variations; do \
+		echo "Apple planner · $$suite"; \
+		.build/debug/kbdcmd-agent --planner apple --scenarios "AgentDevelopment/scenarios/$$suite.json"; \
+	done
 
 agent-install: agent
 	./scripts/install-agent.sh

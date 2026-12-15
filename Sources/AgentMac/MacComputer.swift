@@ -69,9 +69,10 @@ extension AgentApp {
     return try observe(app).interfaceSummary(matching: title)
   }
 
-  public func inspectPage(_ app: AgentApp, matching title: String?) throws -> PageSummary {
+  public func inspectPage(_ app: AgentApp, matching title: String?, searchOnly: Bool) throws -> PageSummary {
     try Command.inspectPage(app, matching: title).validate()
-    return try BravePage(observe(app)).snapshot(.overview, frontmost: false).summary(matching: title)
+    let surface = try BravePage(observe(app))
+    return try surface.initialSnapshot(searchOnly ? .searchFields : .overview).summary(matching: title)
   }
 
   public func observeControl(_ goal: ControlGoal, includingMenus: Bool) throws -> ObservedControl {
@@ -80,6 +81,17 @@ extension AgentApp {
     switch goal {
     case .find: return try view.findControl(includingMenus: includingMenus)
     case .sidebar(let visible): return try view.sidebarControl(visible, includingMenus: includingMenus)
+    }
+  }
+
+  public func controls(in app: AgentApp, for goal: NativeGoal) throws -> ControlSession {
+    try goal.validate(in: app)
+    let view = try observe(app)
+    return ControlSession(goal: goal) { () -> NativeWindow? in
+      guard !view.process.isTerminated else { throw AgentError.stale }
+      guard view.root.element(kAXFocusedWindowAttribute) != nil || view.root.element(kAXMainWindowAttribute) != nil
+      else { return nil }
+      return try NativeWindow(view, goal: goal)
     }
   }
 
@@ -122,6 +134,27 @@ extension AgentApp {
 
   public func menuPaths(in app: AgentApp, matching title: String) throws -> [String] {
     try observe(app).menus(matching: title).map(\.description)
+  }
+
+  public func listMenus(in app: AgentApp, section: String?) throws -> [String] {
+    let view = try observe(app)
+    guard let bar = view.root.element(kAXMenuBarAttribute) else {
+      throw AgentError(.unsupported, "The app did not expose a menu bar.")
+    }
+    var items = [String]()
+    try view.scan(bar, menus: true) { element, role, path in
+      if role == kAXMenuBarItemRole {
+        guard let title = path.first else { return false }
+        if let section { return ButtonTarget.matches(title, section) }
+        items.append(title)
+        return false
+      }
+      if role == kAXMenuItemRole, path.count > 1, element.get(Ax.titleAttr)?.isEmpty == false {
+        items.append(MenuMatch(element: element, path: path, enabled: element.get(Ax.enabledAttr) == true).description)
+      }
+      return items.count <= InterfaceSummary.limit
+    }
+    return items
   }
 
   public func currentFolder() throws -> Folder {
@@ -173,13 +206,22 @@ extension AgentApp {
     } check: {
       guard original?.isTerminated != true else { throw AgentError.stale }
       try Self.requireAccessibility()
-      guard NSWorkspace.shared.frontmostApplication?.bundleIdentifier == browser.identifier
-      else { return .pending }
+      guard let front = NSWorkspace.shared.frontmostApplication, front.bundleIdentifier == browser.identifier else {
+        return browser.isBrave ? .navigation(.browserBackground) : .pending
+      }
+      guard front.isFinishedLaunching else { return browser.isBrave ? .navigation(.browserStarting) : .pending }
       let view = try ApplicationView(browser)
       guard original == nil || original == view.process else { throw AgentError.stale }
       if browser.isBrave {
-        guard let page = try? BravePage(view), let document = try page.document() else { return .pending }
-        return url.matchesWebAddress(document.url) ? .verified : .pending
+        do {
+          return try BravePage(view).document().verification(of: url)
+        } catch let loading as PageNotReady {
+          return .navigation(loading.observation)
+        } catch is EmptyBraveTab {
+          return .navigation(.windowUnavailable)
+        } catch let error as AgentError where error.status == .unsupported {
+          return .navigation(.windowUnavailable)
+        }
       }
       return try view.hasWebAddress(url) ? .verified : .pending
     }

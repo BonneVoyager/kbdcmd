@@ -1,0 +1,11 @@
+{
+  "app": "Brave Browser",
+  "bundleIdentifier": "com.brave.Browser",
+  "pageAccess": { "tree": "missing", "focused": true },
+  "afterPage": {
+    "url": "https://search.brave.com/",
+    "controls": [
+      {"role": "textArea", "label": "Search", "enabled": true, "writable": true, "value": ""}
+    ]
+  }
+}

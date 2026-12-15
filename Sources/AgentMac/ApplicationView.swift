@@ -43,15 +43,19 @@ extension AXUIElement {
     return distinct
   }
 
-  var canPress: Bool {
+  var canPress: Bool { canPerform(kAXPressAction) }
+
+  func canPerform(_ action: String) -> Bool {
     var actions: CFArray?
     return get(Ax.enabledAttr) == true && AXUIElementCopyActionNames(self, &actions) == .success
-      && (actions as? [String])?.contains(kAXPressAction) == true
+      && (actions as? [String])?.contains(action) == true
   }
 
-  var writableValue: Bool {
+  var writableValue: Bool { writable(kAXValueAttribute) }
+
+  func writable(_ attribute: String) -> Bool {
     var writable = DarwinBoolean(false)
-    return AXUIElementIsAttributeSettable(self, kAXValueAttribute as CFString, &writable) == .success
+    return AXUIElementIsAttributeSettable(self, attribute as CFString, &writable) == .success
       && writable.boolValue
   }
 }

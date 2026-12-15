@@ -1,0 +1,12 @@
+{
+  "app": "Brave Browser",
+  "bundleIdentifier": "com.brave.Browser",
+  "pageAccess": { "tree": "incomplete", "focused": true, "fieldQuery": [0] },
+  "page": {
+    "url": "https://search.brave.com/",
+    "truncated": true,
+    "controls": [
+      {"role": "textArea", "label": "Search", "enabled": true, "writable": true, "value": ""}
+    ]
+  }
+}

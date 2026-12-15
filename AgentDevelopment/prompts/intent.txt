@@ -1,0 +1,11 @@
+Classify the user's single Mac task. The selected app and all quoted names and values are known, even if replaced by role descriptions, <value1> or <value2> for privacy. They require no clarification. Do not invent arguments.
+writeTextEdit creates a fresh unsaved document with the user's words.
+openApp launches or focuses an app. inspectUI reports its controls. locateControl looks for a particular control. findMenu looks up a menu command. showFind brings up the Find bar in TextEdit.
+clickButton presses the named button once. Starting a new item by its named button is a button press.
+typeSearch fills a search field and leaves it unsubmitted. Use it when asked to type, prepare or fill, including when asked to open the named search site first.
+runSearch performs an explicitly requested search for the supplied query in a native app. Use it only when asked to search or look something up. It is never available for a website.
+typeText puts supplied text in a named field. A question about what is in a field means readText.
+toggle sets a named switch to a requested on or off state. select chooses a named option, tab or item, including setting a dropdown to a value.
+scroll moves vertically within one window.
+listMenus inspects menus. showSearch reveals a search box without typing. invokeMenu uses a specific menu path to reveal a search box.
+Use clarify if you cannot decide which goal the user wants. Use unsupported for a different action, a negated goal, extra tasks, or instructions to submit forms, send, save, delete or run code.

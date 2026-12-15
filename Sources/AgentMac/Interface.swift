@@ -24,9 +24,9 @@ extension AXUIElement {
 }
 
 extension ApplicationView {
-  /// Only chrome and field roles. Skip list rows, web content, documents and
-  /// secure fields. In particular, never fetch AXValue to describe a control.
-  func scanControls(in window: AXUIElement, allowPartial: Bool = false,
+  /// Only traverse list rows for a lookup or selection. Exclude web content,
+  /// documents and secure fields. Never fetch AXValue to describe a control.
+  func scanControls(in window: AXUIElement, allowPartial: Bool = false, includeRows: Bool = false,
                     visit: (AXUIElement, InterfaceSummary.Control.Role) throws -> Void) throws -> Bool {
     try scan(window, allowPartial: allowPartial) { element, role, _ in
       if element.attribute(kAXHiddenAttribute) as? Bool == true { return false }
@@ -38,10 +38,17 @@ extension ApplicationView {
       case kAXPopUpButtonRole, kAXMenuButtonRole: kind = .menuButton
       case kAXRadioButtonRole: kind = .radioButton
       case kAXSliderRole: kind = .slider
+      case kAXScrollBarRole:
+        guard element.attribute(kAXOrientationAttribute) as? String == kAXVerticalOrientationValue else { return false }
+        kind = .scrollBar
+      case kAXListRole, kAXTableRole, kAXOutlineRole: return includeRows
+      case kAXRowRole:
+        guard includeRows else { return false }
+        kind = .row
       case kAXTextFieldRole:
         kind = element.get(Ax.subroleAttr) == kAXSearchFieldSubrole ? .searchField : .textField
       case kAXTextAreaRole: kind = .editor
-      case kAXSheetRole, kAXPopoverRole, kAXTableRole, kAXOutlineRole, kAXBrowserRole, kAXListRole, kAXRowRole, kAXStaticTextRole,
+      case kAXSheetRole, kAXPopoverRole, kAXBrowserRole, kAXStaticTextRole,
            kAXImageRole, "AXLink", "AXWebArea", "AXDocument", "AXHTMLContent": return false
       default: return true
       }
@@ -61,11 +68,14 @@ extension ApplicationView {
     let dialog = window.get(Ax.modalAttr) == true || window.get(Ax.subroleAttr) == kAXDialogSubrole
       || window.get(Ax.subroleAttr) == kAXSystemDialogSubrole
     var controls: [InterfaceSummary.Control] = []
-    let incomplete = try scanControls(in: window, allowPartial: true) { element, role in
+    let incomplete = try scanControls(in: window, allowPartial: true, includeRows: title != nil) { element, role in
       guard controls.count <= InterfaceSummary.limit else { return }
       let label: String?
       switch role {
       case .button, .toggle, .menuButton, .radioButton: label = element.controlLabel
+      case .row: label = try element.accessibleLabel()
+      case .textField, .searchField:
+        label = title == nil ? nil : try element.nonSecureFieldName(isSearch: role == .searchField)
       default: label = nil
       }
       let control = InterfaceSummary.Control(role: role, label: label, enabled: element.get(Ax.enabledAttr),

@@ -3,15 +3,22 @@ import ArgumentParser
 struct Options: ParsableCommand {
   static let configuration = CommandConfiguration(
     commandName: "kbdcmd-agent",
-    abstract: "Run a verified command on this Mac, preview it or try a simulated app.",
+    abstract: "Plan and verify a task on this Mac, preview it or simulate it in memory.",
     discussion: """
       Quick start
         kbdcmd-agent --doctor
         kbdcmd-agent --dry-run "Open Notes"
+        kbdcmd-agent --dry-run "Open Finder then list the current folder"
+        kbdcmd-agent --planner apple --trace "Open Calculator and TextEdit"
+        kbdcmd-agent --auto-approve --fixture brave-blank 'Inspect the page in Brave then type "kbdcmd" into the search box'
+        kbdcmd-agent --fixture finder,textedit "List Finder folder then put the results in TextEdit"
+        kbdcmd-agent --planner apple --fixture notes,textedit "Put my running apps in a new TextEdit document"
         kbdcmd-agent --fixture notes "Create a shopping list with milk and eggs"
         kbdcmd-agent --fixture textedit "Open TextEdit and write Hello world"
         kbdcmd-agent --planner apple --fixture finder --trace "Show sidebar in Finder"
         kbdcmd-agent --fixture chatgpt --trace 'Click "New Chat" in ChatGPT'
+        kbdcmd-agent --fixture maple --trace 'Open Maple Studio and put "quarterly report" in the search box'
+        kbdcmd-agent --fixture harbor,textedit 'Read the "Project" field in Harbor Desk then copy it to a new TextEdit document'
         kbdcmd-agent --fixture brave --trace 'Type "kbdcmd" into the search box in Brave'
         kbdcmd-agent --scenarios AgentDevelopment/scenarios/tasks.json
 
@@ -19,6 +26,10 @@ struct Options: ParsableCommand {
         List apps
         Open Calculator
         Inspect Slack
+        Open Slack and put "quarterly report" in its search box without pressing Enter
+        List menus in Preview
+        List the "Edit" menu in TextEdit
+        Invoke menu "Edit > Find > Find" in Preview
         Locate "New Chat" in ChatGPT
         Click "New Chat" in ChatGPT
         Open ChatGPT and click "New Chat"
@@ -31,8 +42,10 @@ struct Options: ParsableCommand {
         Show sidebar in Finder
         Hide sidebar in Finder
         Create a note titled "Shopping" with body "Milk and eggs"
+        Open Notes and search for "quarterly report"
         Open https://www.apple.com/ in Safari
         Open https://search.brave.com/ in Brave
+        Open Brave Search and fill its search box with "kbdcmd" without pressing Enter
         Inspect page in Brave
         Locate "Search" on the page in Brave
         Type "kbdcmd" into the search box in Brave
@@ -40,16 +53,37 @@ struct Options: ParsableCommand {
         Click "More" button on the page in Brave
         Click "Documentation" link on the page in Brave
 
+      Native controls, using simulated app names
+        Show the search box in Maple Studio
+        Type "Budget" into the "Title" field in Harbor Desk
+        Read the "Project" field in Harbor Desk
+        Turn on "Word wrap" in Harbor Desk
+        Select "Compact" from "Layout" in Harbor Desk
+        Select the "Drafts" row in Harbor Desk
+        Scroll down in Harbor Desk
+      Use --fixture maple or --fixture harbor to try these. For live use,
+      substitute an installed app and its exact control labels.
+
+      Combine up to six goals with "then". Quote literal text and labels.
+      Use "it" for the previous target or "the results" to copy the latest
+      listing or field read into a new TextEdit document or a titled local note.
+      A failed or declined goal stops the plan. Earlier changes remain.
+
       Use the exact name or bundle ID of an app in /Applications or ~/Applications.
       A native click requires one enabled Accessibility button in a regular
       window. Specify "on the page in Brave" for website buttons and links.
-      Search input targets an empty box on the active HTTPS page in Brave.
-      It never presses Enter. The site may receive text as it is entered.
-      Review the target and type yes before the agent acts.
-      Opening third-party apps, writes and navigation also require confirmation. TextEdit
-      writes go to a new unsaved document. A fixture simulates one app without
-      touching the Mac. Use --planner apple to test the on-device model's
-      decisions. Inspect and Locate never press controls.
+      Type or Fill prepares a query. To run it, use Search Notes for "text"
+      or add "and search" to a native search-box request. Only the matching
+      field can confirm a search. A different existing query is preserved.
+      Brave uses its active HTTPS page or opens Brave Search if closed or blank.
+      Web input stays unsubmitted. Apps and sites may search as you type.
+      Inspection and built-in app launches run without a prompt. Review the
+      target and type yes for third-party launches, field reads, changes and
+      navigation. Use --auto-approve only for a trusted task. It cannot resolve
+      ambiguous targets or bypass permission checks.
+      TextEdit writes go to a new unsaved document. Fixtures never control real apps.
+      Use --planner apple to test on-device planning and decisions.
+      Inspect and Locate never press controls.
       """)
   enum Planner: String, ExpressibleByArgument {
     case auto, rules, apple
@@ -61,14 +95,17 @@ struct Options: ParsableCommand {
   @Option(help: "Read a replacement Apple intent classification prompt from this file.")
   var prompt: String?
 
-  @Option(help: "Simulate in memory using a fixture name or JSON path. Never controls the Mac.")
+  @Option(help: "Simulate one or more apps using comma-separated fixture names or JSON paths.")
   var fixture: String?
 
   @Option(help: "Run a JSON suite on fixtures only. Uses rules unless --planner apple is selected.")
   var scenarios: String?
 
-  @Flag(help: "Preview the command without inspecting or controlling apps.")
+  @Flag(help: "Preview the ordered goals without inspecting or controlling apps.")
   var dryRun = false
+
+  @Flag(help: "Skip confirmation prompts for this request, including writes, clicks and navigation. Target checks still apply.")
+  var autoApprove = false
 
   @Flag(help: "Report on-device model and Accessibility availability without requesting permission.")
   var doctor = false
@@ -84,7 +121,7 @@ struct Options: ParsableCommand {
 
   func validate() throws {
     if doctor {
-      guard task.isEmpty, fixture == nil, !dryRun, scenarios == nil, prompt == nil else {
+      guard task.isEmpty, fixture == nil, !dryRun, !autoApprove, scenarios == nil, prompt == nil else {
         throw ValidationError("Run --doctor on its own or with --json.")
       }
     } else if scenarios != nil {

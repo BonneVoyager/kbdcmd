@@ -174,6 +174,26 @@ import Testing
     #expect(computer.actions.isEmpty)
   }
 
+  @Test func locateCanConfirmANamedFieldOrRowWithoutDisclosingItsLabelOrContents() async throws {
+    let app = try fixture(#"""
+      {"app":"Journal","bundleIdentifier":"test.example.journal","controls":[
+        {"role":"textField","label":"Project name","value":"Confidential","enabled":true},
+        {"role":"searchField","label":"Search notes","value":"Query","enabled":true},
+        {"role":"row","label":"Meeting minutes","enabled":true},
+        {"role":"secureTextField","label":"Code","enabled":true},
+        {"role":"textField","label":"One-time code","enabled":true}
+      ]}
+      """#)
+    for (name, role) in [("Project name", "textField"), ("Search notes", "searchField"),
+                         ("Meeting minutes", "row"), ("One-time code", ""), ("Code", ""), ("Project", "")] {
+      let plan = try await Planner.plan(#"Locate "\#(name)" in Journal"#, additionalApps: [app.app])
+      let result = await AgentRuntime(computer: app).run(plan)
+      #expect(result.status == (role.isEmpty ? .unsupported : .success))
+      #expect(result.items == (role.isEmpty ? [] : [role + " · enabled"]))
+    }
+    #expect(app.actions.isEmpty && app.controlActions.isEmpty)
+  }
+
   @Test func noClickForDisabledAmbiguousIncompleteOrStaleControls() async throws {
     for (extra, expected) in [
       (#""disabledMenus":["Show Sidebar"]"#, Status.unsupported),

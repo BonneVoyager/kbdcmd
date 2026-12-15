@@ -1,0 +1,4 @@
+{
+  "app":"Cedar", "bundleIdentifier":"test.example.cedar", "controlsReadyAfter":2,
+  "controls":[{"role":"searchField","enabled":true,"writable":true,"value":""}]
+}

@@ -5,9 +5,18 @@ import Foundation
 public enum UIAction: String, Sendable, Codable {
   case activate = "activate_app"
   case inspectMenus = "inspect_menus"
+  case waitForChange = "wait_for_change"
+  case askUser = "ask_user"
+  case invokeMenu = "invoke_menu"
   case pressFindButton = "press_find_button"
   case pressButton = "press_button"
   case typeSearch = "type_search"
+  case prepareSearch = "prepare_search"
+  case submitSearch = "submit_search"
+  case typeText = "type_text"
+  case readText = "read_text"
+  case toggle, select, scroll
+  case openPicker = "open_picker"
   case clickPageControl = "click_page_control"
   case showFind = "show_find"
   case showSidebar = "show_sidebar"
@@ -23,6 +32,8 @@ public enum UIAction: String, Sendable, Codable {
     switch self {
     case .newNote: .setNoteText
     case .newDocument: .setDocumentText
+    case .openPicker: .select
+    case .prepareSearch: .submitSearch
     default: nil
     }
   }
@@ -35,6 +46,7 @@ public enum UIFact: String, Sendable {
   case windowInspected, windowIncomplete, controlFound, controlMissing, controlDisabled, menuMatch
   case uniqueEnabledButton
   case pageInspected, emptySearchField, pageButton, pageLink
+  case emptyTextField, knownSwitchState, unselectedOption, verticalScrollBar
   case localFolder, newNoteMenu, newDocumentMenu, newDocumentButton
 }
 
@@ -48,6 +60,32 @@ public struct DecisionContext: Sendable {
 
 public protocol StepPlanner {
   @MainActor func nextStep(for context: DecisionContext) async throws -> UIAction
+  @MainActor func chooseControl(for context: ControlContext) async throws -> String
+}
+
+/// One reference per admissible action. References are valid only for the
+/// current observation. All underlying handles stay in the local resolver.
+public struct ControlReference: Sendable {
+  public let id: String
+  public let action: UIAction
+  public let role: InterfaceSummary.Control.Role?
+}
+
+public struct ControlContext: Sendable {
+  public let decision: DecisionContext
+  public let completed: [Route]
+  public let references: [ControlReference]
+  public let constraint: String
+}
+
+public extension StepPlanner {
+  @MainActor func chooseControl(for context: ControlContext) async throws -> String {
+    let action = try await nextStep(for: context.decision)
+    if action == .stop { return "stop" }
+    let matches = context.references.filter { $0.action == action }
+    guard matches.count == 1, let match = matches.first else { throw AgentError.stale }
+    return match.id
+  }
 }
 
 public enum AppActivity: String, Sendable {
@@ -130,13 +168,14 @@ public enum ControlGoal: Equatable {
 }
 
 /// Read-only output for the person running "Inspect <app>". This data is
-/// separate from DecisionContext. Text fields never supply labels or values.
+/// separate from DecisionContext. Field and row labels can be matched
+/// locally on request, then are removed from the returned summary.
 public struct InterfaceSummary {
   public enum Window: String { case regular, dialog, none }
 
   public struct Control: Decodable {
-    public enum Role: String, Decodable {
-      case button, toggle, menuButton, radioButton, slider, textField, searchField, editor, secureTextField
+    public enum Role: String, Decodable, Sendable {
+      case button, toggle, menuButton, radioButton, slider, textField, searchField, editor, secureTextField, row, scrollBar
     }
 
     public let role: Role
@@ -151,16 +190,19 @@ public struct InterfaceSummary {
       self.focused = focused
     }
 
-    private var readableLabel: String? {
+    fileprivate var readableLabel: String? {
       switch role {
       case .button, .toggle, .menuButton, .radioButton: label
-      case .textField, .searchField, .editor, .secureTextField, .slider: nil
+      case .textField, .searchField, .editor, .secureTextField, .slider, .scrollBar, .row: nil
       }
     }
 
     package func matches(_ title: String?) -> Bool {
       guard role != .secureTextField else { return false }
       guard let title else { return true }
+      if role == .textField || role == .searchField || role == .row {
+        return !NativeGoal.isSensitive(title) && ButtonTarget.matches(label, title)
+      }
       return readableLabel?.menuLookupName == title.menuLookupName
     }
 
@@ -186,7 +228,9 @@ public struct InterfaceSummary {
     self.activity = activity
     self.window = window
     let visible = controls.filter { $0.role != .secureTextField }
-    self.controls = Array(visible.prefix(Self.limit))
+    self.controls = visible.prefix(Self.limit).map {
+      Control(role: $0.role, label: $0.readableLabel, enabled: $0.enabled, focused: $0.focused ?? false)
+    }
     self.truncated = truncated || visible.count > Self.limit
   }
 

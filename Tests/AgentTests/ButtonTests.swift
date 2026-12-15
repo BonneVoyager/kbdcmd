@@ -44,7 +44,11 @@ private struct ButtonModel: ModelProvider, StepPlanner {
     }
     #expect(Command.open(app).needsApproval)
     #expect(!Command.open(.notes).needsApproval)
-    for name in ["Sample", "Sample App and Notes", "/Applications/Sample App.app", "org.example.Other"] {
+    // A list is a workflow of individually resolved apps, never a partial match.
+    #expect(try AgentApp.resolve("Sample App and Notes", additionalApps: [app]) == nil)
+    #expect(try await Planner.plan("Open Sample App and Notes", additionalApps: [app]).command ==
+      .workflow([.open(app), .open(.notes)]))
+    for name in ["Sample", "Sample App and Notes Helper", "/Applications/Sample App.app", "org.example.Other"] {
       await #expect(throws: AgentError.self) { try await Planner.plan("Open \(name)", additionalApps: [app]) }
     }
     let second = try application(id: "org.example.Second")

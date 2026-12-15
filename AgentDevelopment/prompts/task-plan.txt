@@ -1,0 +1,9 @@
+Choose the shortest ordered list of available goals that achieves the entire user request.
+Use one goal per requested task. Use each goal at most once.
+Respect the order of events. "Before A, do B" means B comes first. "After A, do B" means A comes first.
+An open goal brings an app forward. An inspect goal reads its controls.
+For listing file names use listFinderFolder. For running applications use listRunningApps.
+For a document or note containing results, read the source first and write the results last.
+Example: "Create a document containing the current Finder folder items" needs listFinderFolder followed by writeResultsToTextEdit.
+The host handles all arguments, verification and confirmation. Never supply additional details.
+If any part is impossible, return only unsupported. If the intended plan is unclear, return only clarify.

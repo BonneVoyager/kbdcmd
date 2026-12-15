@@ -3,12 +3,48 @@ import Foundation
 /// A first Accessibility query can cause Chromium to build the page tree.
 /// Only an initial read may be repeated, before there is an approved target.
 package struct PageNotReady: Error {
+  package let observation: NavigationObservation
+  let identity: PageIdentity?
+
+  package init(_ observation: NavigationObservation = .documentMissing) {
+    self.observation = observation
+    self.identity = nil
+  }
+
+  init(_ observation: NavigationObservation, on identity: PageIdentity) {
+    self.observation = observation
+    self.identity = identity
+  }
+
+  var failure: AgentError {
+    let incomplete = observation == .windowIncomplete || observation == .fieldScanIncomplete
+    return AgentError(incomplete ? .limitReached : .unsupported, observation.problem)
+  }
+}
+
+/// A confirmed empty browser is different from an unreadable or busy page.
+package struct EmptyBraveTab: Error {
   package init() {}
+}
+
+package extension URL {
+  static let braveSearch = URL(string: "https://search.brave.com/")!
+
+  var isBlankBravePage: Bool {
+    switch absoluteString.lowercased() {
+    case "about:blank", "brave://newtab", "brave://newtab/", "chrome://newtab", "chrome://newtab/",
+         "brave://new-tab-page/", "chrome://new-tab-page/", "chrome-search://local-ntp/local-ntp.html":
+      true
+    default: false
+    }
+  }
 }
 
 /// Chromium also exposes some site searches as plain text fields or editable
 /// combo boxes. A label must identify the purpose before reading any value.
 package enum PageSearchField {
+  package static let queryLimit = 64
+
   package static func name(explicitSearch: Bool, secure: Bool, label: String?, placeholder: String?) -> String? {
     guard !secure else { return nil }
     let names = [label, placeholder].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -23,9 +59,22 @@ package enum PageSearchField {
   }
 }
 
-/// Only short control labels and the origin leave the page adapter. No field
-/// values, page text, query strings or link destinations appear in inspection.
+/// Navigation and inspection pin both URL and document, so a subsequent
+/// action cannot silently pick a new tab with the same address.
+/// Neither the address nor the handle is serialized or sent to the planner.
+struct PageIdentity {
+  let url: URL
+  let document: AnyHashable
+
+  func verify(_ observed: PageIdentity?) throws {
+    guard let observed, url.matchesWebAddress(observed.url),
+          document == observed.document else { throw AgentError.stale }
+  }
+}
+
+/// Only short control labels and the origin appear in inspection results.
 public struct PageSummary {
+  let identity: PageIdentity
   let origin: String
   let items: [String]
   let truncated: Bool
@@ -77,21 +126,35 @@ package struct PageControl<Node: Equatable>: Equatable {
   }
 }
 
-package struct PageSnapshot<Node: Equatable> {
+package struct PageSnapshot<Node: Hashable> {
   package let document: Node
   package let url: URL
   package let controls: [PageControl<Node>]
   let truncated: Bool
+  let usedFieldQuery: Bool
   let origin: String
+  var identity: PageIdentity { PageIdentity(url: url, document: document) }
 
-  package init(document: Node, url: URL, controls: [PageControl<Node>], truncated: Bool = false) throws {
+  package init(document: Node, url: URL, controls: [PageControl<Node>], truncated: Bool = false,
+               fieldQuery: [PageControl<Node>]? = nil) throws {
     guard url.normalizedWebAddress != nil, let host = url.host else {
       throw AgentError(.unsupported, "Select a regular HTTPS page in Brave.")
     }
     self.document = document
     self.url = url
-    self.controls = controls
-    self.truncated = truncated
+    // A native query can complete a partial field scan only if it accounts
+    // for every field already seen. Conflicting observations are inconclusive.
+    if truncated, let fields = fieldQuery, (1...PageSearchField.queryLimit).contains(fields.count),
+       fields.allSatisfy({ $0.role == .searchField }),
+       Set(fields.map(\.node)).count == fields.count, controls.allSatisfy(fields.contains) {
+      self.controls = fields
+      self.truncated = false
+      self.usedFieldQuery = true
+    } else {
+      self.controls = controls
+      self.truncated = truncated
+      self.usedFieldQuery = false
+    }
     self.origin = "https://" + host
   }
 
@@ -105,7 +168,7 @@ package struct PageSnapshot<Node: Equatable> {
       guard !truncated else { throw Self.incomplete }
       throw AgentError(.unsupported, "No matching page control was exposed.")
     }
-    return PageSummary(origin: origin, items: found.prefix(InterfaceSummary.limit).map(\.description),
+    return PageSummary(identity: identity, origin: origin, items: found.prefix(InterfaceSummary.limit).map(\.description),
                        truncated: truncated || found.count > InterfaceSummary.limit)
   }
 
@@ -147,7 +210,7 @@ package struct PageSnapshot<Node: Equatable> {
 /// Both the real adapter and fixtures run the same approval binding and
 /// verification. Handles never leave their adapter or reach the planner.
 @MainActor package protocol PageSurface {
-  associatedtype Node: Equatable
+  associatedtype Node: Hashable
   func snapshot(_ read: PageRead, frontmost: Bool) throws -> PageSnapshot<Node>
   func searchField(_ control: PageControl<Node>, contains text: String) throws -> Bool
   func canPress(_ control: PageControl<Node>) -> Bool
@@ -155,13 +218,24 @@ package struct PageSnapshot<Node: Equatable> {
 }
 
 package extension PageSurface {
+  /// Retry a loading search page only before binding an action. Subsequent
+  /// reads must still match the approved document and control.
+  func initialSnapshot(_ read: PageRead) throws -> PageSnapshot<Node> {
+    let page = try snapshot(read, frontmost: false)
+    if read == .searchFields, page.url.matchesWebAddress(.braveSearch) {
+      if page.truncated { throw PageNotReady(.fieldScanIncomplete, on: page.identity) }
+      if page.controls.isEmpty { throw PageNotReady(.searchFieldMissing, on: page.identity) }
+    }
+    return page
+  }
+
   func preparePageAction(_ action: PageAction, in app: AgentApp) throws -> PreparedStep {
     try action.validate(in: app)
     let read: PageRead = switch action {
     case .typeSearch: .searchFields
     case .click: .buttonsAndLinks
     }
-    let page = try snapshot(read, frontmost: false)
+    let page = try initialSnapshot(read)
     let control = try page.resolve(action)
     try PageAction.validateName(control.label)
     if control.role == .searchField {
@@ -175,7 +249,7 @@ package extension PageSurface {
     let description = control.role == .searchField ? "search box" : control.role.rawValue
     var target = "\(app.approvalName) → \(page.origin) → \(description) “\(control.label)”"
     if let link = control.destination { target += " → \(link.absoluteString)" }
-    return PreparedStep(target: target, source: control.fact) {
+    let step = PreparedStep(target: target, source: control.fact) {
       let current = try snapshot(read, frontmost: true)
       guard current.sameDocument(as: page), try current.resolve(action) == control else { throw AgentError.stale }
       if control.role == .searchField, try !searchField(control, contains: "") { throw AgentError.stale }
@@ -206,5 +280,8 @@ package extension PageSurface {
         return replaced ? .pending : .verified
       }
     }
+    step.pageIdentity = page.identity
+    step.usedFieldQuery = page.usedFieldQuery
+    return step
   }
 }

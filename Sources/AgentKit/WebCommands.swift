@@ -49,6 +49,9 @@ extension Planner {
             app.isBrave else { throw PageAction.unsupportedBrowser }
       return app
     }
+    if request.matches(#"(?:please )?(?:open|visit) Brave Search(?: in "# + browser + #")?"#) {
+      return try .openWebsite(.braveSearch, browser: brave())
+    }
     if let url = request.fields(#"(?:open|visit) (\S+:\S*) in "# + browser)?.first {
       guard let address = URL(string: url, encodingInvalidCharacters: false) else {
         throw AgentError(.invalidInput, "Supply one exact HTTPS address.")
@@ -60,9 +63,9 @@ extension Planner {
       return try .inspectPage(brave())
     }
     let title = #"(?:["“]([^"“”]+)["”]|([^"“”]+?))"#
-    let type = #"(?:please )?(?:type|enter|put) "# + title + #" (?:into|in) (?:(?:the|a) )?"#
+    let type = #"(?:please )?(?:type|enter|put) "# + title + #" (?:into|in) (?:(?:the|a|its) )?"#
     let search = #"(?:["“]([^"“”]+)["”] )?search (?:box|field)"#
-    let suffix = #" (?:in|on) (?:"# + page + #" in )?"# + browser
+    let suffix = #" (?:in|on) (?:"# + page + #" in )?"# + browser + #"(?: without pressing Enter)?"#
     if let fields = request.fields(type + search + suffix) {
       return try .web(brave(), .typeSearch(fields[0], named: fields.count > 1 ? fields[1] : nil))
     }

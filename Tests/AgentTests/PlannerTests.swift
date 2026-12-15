@@ -68,10 +68,11 @@ struct PlannerTests {
     #expect(note.command == .createNote(title: "Później", body: "Call Zoë at 18:00"))
   }
 
-  @Test func freeFormRequiresOneNamedTargetAndConfirmation() async throws {
+  @Test func freeFormActivationRequiresOneNamedTarget() async throws {
     let plan = try await Planner.plan("Bring Apple Notes forward please", model: FakeModel(route: .openApp))
     #expect(plan.command == .open(.notes))
-    #expect(plan.confirmInterpretation)
+    #expect(plan.isInferred)
+    #expect(!plan.confirmInterpretation)
     for task in ["Open it", "Open Notes or Safari", "Open Notesketch", "Open a random app"] {
       await #expect(throws: AgentError.self) {
         try await Planner.plan(task, model: FakeModel(route: .openApp))

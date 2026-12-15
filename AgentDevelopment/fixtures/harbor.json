@@ -1,0 +1,17 @@
+{
+  "app":"Harbor Desk", "bundleIdentifier":"test.example.harbor",
+  "controls":[
+    {"role":"searchField","label":"Search","enabled":true,"writable":true,"value":""},
+    {"role":"textField","label":"Title","enabled":true,"writable":true,"value":""},
+    {"role":"textField","label":"Project","enabled":true,"value":"Quarterly report"},
+    {"role":"secureTextField","label":"Password","enabled":true},
+    {"role":"toggle","label":"Word wrap","enabled":true,"selected":false},
+    {"role":"radioButton","label":"Compact","enabled":true,"selected":false},
+    {"role":"row","label":"Drafts","enabled":true,"writable":true,"selected":false},
+    {"role":"scrollBar","enabled":true,"writable":true,"position":0.1},
+    {"role":"menuButton","label":"Layout","enabled":true,"value":"Default","options":[
+      {"role":"menuButton","label":"Compact","enabled":true},
+      {"role":"menuButton","label":"Default","enabled":true}
+    ]}
+  ]
+}

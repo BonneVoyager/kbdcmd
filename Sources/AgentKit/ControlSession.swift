@@ -1,0 +1,396 @@
+import Foundation
+
+package extension AgentError {
+  static var searchUnconfirmed: AgentError {
+    .init(.verificationFailed, "The app did not acknowledge the search. Check the search box before retrying.")
+  }
+
+  static func fieldExceedsLimit(_ limit: Int) -> AgentError {
+    if limit == 0 {
+      return AgentError(.unsupported, "Choose an empty field. The existing text was preserved.")
+    }
+    return AgentError(.unsupported, "The field contains more text than expected. Check its contents in the app.")
+  }
+}
+
+/// Only the adapter knows what a node is. The same resolver and verifier
+/// handle AX elements and in-memory controls. No values are in a snapshot.
+package struct NativeElement<Node: Hashable>: Equatable {
+  package enum SearchTrigger: Equatable {
+    case confirm
+    case button(Node)
+  }
+
+  package let node: Node
+  package let role: InterfaceSummary.Control.Role
+  package let label: String
+  package let enabled: Bool
+  package let writable: Bool
+  package let searchTrigger: SearchTrigger?
+  package let pressable: Bool
+  package let menuPath: [String]
+  package let selected: Bool?
+  package let position: Double?
+
+  var sensitive: Bool { NativeGoal.isSensitive(label) }
+
+  package init(_ node: Node, role: InterfaceSummary.Control.Role, label: String,
+               enabled: Bool, writable: Bool = false, searchTrigger: SearchTrigger? = nil,
+               pressable: Bool = false, menuPath: [String] = [],
+               selected: Bool? = nil, position: Double? = nil) {
+    self.node = node
+    let isSearch = role == .textField && (NativeGoal.searchNames.contains(label.menuLookupName) ||
+      PageSearchField.name(explicitSearch: false, secure: false, label: label, placeholder: nil) != nil)
+    self.role = isSearch ? .searchField : role
+    self.label = label
+    self.enabled = enabled
+    self.writable = writable
+    self.searchTrigger = searchTrigger
+    self.pressable = pressable
+    self.menuPath = menuPath
+    self.selected = selected
+    self.position = position
+  }
+}
+
+@MainActor package protocol ControlSurface {
+  associatedtype Node: Hashable
+  var target: String { get }
+  func elements(frontmost: Bool) throws -> [NativeElement<Node>]
+  func menus(matching names: Set<String>) throws -> [NativeElement<Node>]
+  func text(of element: NativeElement<Node>, limit: Int) throws -> String
+  func fill(_ element: NativeElement<Node>, with value: String) throws
+  func submitSearch(_ field: NativeElement<Node>, query: String) throws
+  func press(_ element: NativeElement<Node>) throws
+  func scroll(_ element: NativeElement<Node>, to position: Double) throws
+  func selection(of picker: NativeElement<Node>) throws -> String
+  func options(of picker: NativeElement<Node>) throws -> [NativeElement<Node>]?
+  func choose(_ option: NativeElement<Node>, in picker: NativeElement<Node>) throws
+}
+
+enum ControlObservation {
+  case offers([ControlOffer])
+  case clarify(target: String, labels: [String], bind: @MainActor (Int) throws -> ControlObservation)
+  case satisfied(@MainActor () throws -> Void)
+  case read(target: String, @MainActor () throws -> String)
+  case inspectMenus
+  case waiting(Reason)
+
+  enum Reason: String {
+    case windowUnavailable, incompleteScan, controlMissing
+
+    var error: AgentError {
+      switch self {
+      case .windowUnavailable: .init(.unsupported, "No regular window appeared. Open one in the app, then try again.")
+      case .incompleteScan: .init(.limitReached, "The window search was incomplete. No control was selected.")
+      case .controlMissing: .init(.unsupported, "The requested control was not exposed. Open it in the app, then try again.")
+      }
+    }
+  }
+
+  static func offer(_ offer: ControlOffer) -> Self { .offers([offer]) }
+  static var missing: Self { .waiting(.controlMissing) }
+}
+
+@MainActor struct ControlOffer {
+  let action: UIAction
+  let step: PreparedStep
+  let preview: String?
+  let completesGoal: Bool
+
+  init(_ action: UIAction, _ step: PreparedStep, preview: String? = nil, completesGoal: Bool = true) {
+    self.action = action
+    self.step = step
+    self.preview = preview
+    self.completesGoal = completesGoal
+  }
+}
+
+@MainActor public final class ControlSession {
+  private let capture: (Bool) throws -> ControlObservation
+
+  /// The app process is already pinned. Wait for its initial window, then
+  /// retain that exact window across subsequent observations and approvals.
+  package init<Surface: ControlSurface>(goal: NativeGoal, window: @escaping @MainActor () throws -> Surface?) {
+    var current: ControlResolver<Surface>?
+    capture = { menus in
+      if current == nil, let surface = try window() { current = ControlResolver(surface: surface) }
+      guard let current else { return .waiting(.windowUnavailable) }
+      do { return try current.prepare(goal, includingMenus: menus) }
+      catch let error as AgentError where error.status == .limitReached { return .waiting(.incompleteScan) }
+    }
+  }
+
+  func observe(includingMenus: Bool) throws -> ControlObservation { try capture(includingMenus) }
+}
+
+@MainActor private final class ControlResolver<Surface: ControlSurface> {
+  typealias Element = NativeElement<Surface.Node>
+  private let surface: Surface
+  private var revealed: Element?
+
+  init(surface: Surface) { self.surface = surface }
+
+  private func unique(_ role: InterfaceSummary.Control.Role, named name: String?, in controls: [Element]) throws -> Element? {
+    let matches = controls.filter { item in item.role == role && (name.map { ButtonTarget.matches(item.label, $0) } ?? true) }
+    guard matches.count <= 1 else {
+      throw AgentError(.ambiguousTarget, "Several controls match. Specify the exact label or choose a window with one match.")
+    }
+    return matches.first
+  }
+
+  private func revealControls(in controls: [Element], includingMenus: Bool, path: [String]?) throws -> [Element] {
+    let names = NativeGoal.searchNames
+    let buttons = controls.filter { path == nil && $0.role == .button && names.contains($0.label.menuLookupName) }
+    guard buttons.count <= 1 else { throw AgentError(.ambiguousTarget, "Several search controls match. Open the desired box first.") }
+    let visible = buttons.filter { $0.enabled && $0.pressable }
+    guard includingMenus else { return visible }
+    let items: [Element]
+    do { items = try surface.menus(matching: names) }
+    catch let error as AgentError where error.status == .unsupported { return visible }
+    // macOS exposes both Edit → Find (a submenu) and its command
+    // Edit → Find → Find… as menu items. Only the leaf is actionable.
+    let parents = Set(items.map { Array($0.menuPath.dropLast()) })
+    let matches = items.filter { item in
+      guard !parents.contains(item.menuPath), NativeGoal.isSearchMenu(item.menuPath) else { return false }
+      return path == nil || path?.map(\.menuLookupName) == item.menuPath.map(\.menuLookupName)
+    }
+    guard matches.count <= 1 else { throw AgentError(.ambiguousTarget, "Several search menu items match. Open the desired box first.") }
+    return visible + matches.filter { $0.enabled && $0.pressable }
+  }
+
+  private func revealSearch(in controls: [Element], includingMenus: Bool, path: [String]? = nil) throws -> ControlObservation {
+    let buttons = try revealControls(in: controls, includingMenus: includingMenus, path: path)
+    guard !buttons.isEmpty else { return includingMenus ? .missing : .inspectMenus }
+    return .offers(buttons.map { revealOffer($0, includingMenus: includingMenus, path: path) })
+  }
+
+  private func revealOffer(_ button: Element, includingMenus: Bool, path: [String]?) -> ControlOffer {
+    let menu = !button.menuPath.isEmpty
+    let title = menu ? button.menuPath.joined(separator: " → ") : button.label
+    let step = PreparedStep(target: "\(surface.target) → \(title)", source: menu ? .menuMatch : .uniqueEnabledButton) { [self] in
+      let current = try surface.elements(frontmost: true)
+      guard try unique(.searchField, named: nil, in: current) == nil,
+            try revealControls(in: current, includingMenus: includingMenus, path: path).contains(button) else { throw AgentError.stale }
+      try Task.checkCancellation()
+      try surface.press(button)
+    } check: { [self] in
+      revealed = try unique(.searchField, named: nil, in: surface.elements(frontmost: true))
+      return revealed == nil ? .pending : .verified
+    }
+    return ControlOffer(menu ? .invokeMenu : .pressButton, step,
+                        preview: "Press “\(title)” to reveal a search box.", completesGoal: false)
+  }
+
+  func prepare(_ goal: NativeGoal, includingMenus: Bool) throws -> ControlObservation {
+    let controls = try surface.elements(frontmost: false)
+    switch goal {
+    case .toggle(let name, let on):
+      return try setState(in: controls, role: .toggle, name: name, desired: on)
+    case .select(let name):
+      return try setState(in: controls, role: .radioButton, name: name, desired: true)
+    case .selectRow(let name):
+      return try setState(in: controls, role: .row, name: name, desired: true)
+    case .choose(let option, let name):
+      return try choose(option, in: name, controls: controls)
+    case .scroll(let direction):
+      return try scroll(in: controls, direction: direction)
+    case .showSearch(let path):
+      let match = try unique(.searchField, named: nil, in: controls)
+      if let revealed, match != revealed { throw AgentError.stale }
+      if let field = match {
+        return .satisfied { [self] in try recheck(field, named: nil, frontmost: false) }
+      }
+      return try revealSearch(in: controls, includingMenus: includingMenus, path: path)
+    case .search(let value, let name, let mode):
+      if name == nil, revealed == nil {
+        let fields = controls.filter { $0.role == .searchField }
+        if fields.count > 1 { return try clarify(fields, value: value, mode: mode) }
+      }
+      let match = try unique(.searchField, named: name, in: controls)
+      if let revealed, match != revealed { throw AgentError.stale }
+      guard let field = match else {
+        guard name == nil else { throw AgentError(.unsupported, "No search box has that label.") }
+        return try revealSearch(in: controls, includingMenus: includingMenus)
+      }
+      return try fill(field, named: name, with: value, mode: mode)
+    case .fill(let value, let name):
+      guard let field = try unique(.textField, named: name, in: controls) else { return .missing }
+      return try fill(field, named: name, with: value)
+    case .read(let name):
+      guard let field = try unique(.textField, named: name, in: controls) else { return .missing }
+      guard !field.sensitive, field.enabled else {
+        throw AgentError(.unsupported, "Choose an enabled, non-sensitive text field.")
+      }
+      // Bind the field first. Fetch its contents only after the user approves.
+      return .read(target: "\(surface.target) → \(field.label)") { [self] in
+        try recheck(field, named: name, frontmost: false)
+        try Task.checkCancellation()
+        let value = try surface.text(of: field, limit: 1_024)
+        guard value.utf8.count <= 1_024, value.rangeOfCharacter(from: .controlCharacters) == nil,
+              !value.contains(where: \.isNewline) else {
+          throw AgentError(.unsupported, "Only short, single-line field values can be read.")
+        }
+        try recheck(field, named: name, frontmost: false)
+        return value
+      }
+    }
+  }
+
+  private func recheck(_ element: Element, named name: String?, frontmost: Bool = true) throws {
+    let current = try surface.elements(frontmost: frontmost)
+    guard try unique(element.role, named: name, in: current) == element else { throw AgentError.stale }
+  }
+
+  private func clarify(_ fields: [Element], value: String, mode: NativeGoal.SearchMode) throws -> ControlObservation {
+    let labels = fields.map(\.label)
+    guard fields.count <= 8,
+          fields.allSatisfy({ !$0.sensitive && !$0.label.isEmpty && $0.label.utf8.count <= 100
+            && $0.label.rangeOfCharacter(from: .controlCharacters) == nil }),
+          Set(labels.map { $0.lowercased() }).count == fields.count else {
+      throw AgentError(.ambiguousTarget, "Several search boxes match. Choose a window with one clearly labelled box.")
+    }
+    return .clarify(target: surface.target, labels: labels) { [self] index in
+      let field = fields[index]
+      try recheck(field, named: field.label, frontmost: false)
+      return try fill(field, named: field.label, with: value, mode: mode)
+    }
+  }
+
+  private func setState(in controls: [Element], role: InterfaceSummary.Control.Role, name: String,
+                        desired: Bool) throws -> ControlObservation {
+    guard let item = try unique(role, named: name, in: controls) else { return .missing }
+    guard !item.sensitive, let selected = item.selected else {
+      throw AgentError(.unsupported, "The control’s current state is unavailable.")
+    }
+    if selected == desired {
+      return .satisfied { [self] in try recheck(item, named: name, frontmost: false) }
+    }
+    guard item.enabled, role == .row ? item.writable : item.pressable else {
+      throw AgentError(.unsupported, "The control cannot be changed.")
+    }
+    let toggle = role == .toggle
+    let step = PreparedStep(target: "\(surface.target) → \(item.label)",
+                            source: toggle ? .knownSwitchState : .unselectedOption) { [self] in
+      try recheck(item, named: name)
+      try Task.checkCancellation()
+      try surface.press(item)
+    } check: { [self] in
+      let controls = try surface.elements(frontmost: true)
+      guard let current = try unique(role, named: name, in: controls), current.node == item.node else { throw AgentError.stale }
+      return current.selected == desired ? .verified : .pending
+    }
+    return .offer(ControlOffer(toggle ? .toggle : .select, step))
+  }
+
+  private func scroll(in controls: [Element], direction: NativeGoal.Direction) throws -> ControlObservation {
+    guard let bar = try unique(.scrollBar, named: nil, in: controls) else { return .missing }
+    guard bar.enabled, bar.writable, let position = bar.position, (0...1).contains(position) else {
+      throw AgentError(.unsupported, "Choose one vertical scroll area that exposes its position.")
+    }
+    let next = direction == .down ? min(position + 0.2, 1) : max(position - 0.2, 0)
+    if position == next {
+      return .satisfied { [self] in try recheck(bar, named: nil, frontmost: false) }
+    }
+    let step = PreparedStep(target: "\(surface.target) → Vertical scroll bar", source: .verticalScrollBar) { [self] in
+      try recheck(bar, named: nil)
+      try Task.checkCancellation()
+      try surface.scroll(bar, to: next)
+    } check: { [self] in
+      let controls = try surface.elements(frontmost: true)
+      guard let current = try unique(.scrollBar, named: nil, in: controls), current.node == bar.node,
+            let actual = current.position, (0...1).contains(actual) else { throw AgentError.stale }
+      return abs(actual - next) <= 0.005 && actual != position ? .verified : .pending
+    }
+    return .offer(ControlOffer(.scroll, step))
+  }
+
+  // An approval is for this exact picker and option together. Looking for the
+  // option only inside its opened menu prevents a neighbouring picker from
+  // becoming the target.
+  private func choose(_ option: String, in name: String, controls: [Element]) throws -> ControlObservation {
+    guard let picker = try unique(.menuButton, named: name, in: controls) else { return .missing }
+    guard picker.enabled, picker.pressable, !picker.sensitive else { throw AgentError(.unsupported, "Choose an enabled dropdown.") }
+    let original = try surface.selection(of: picker)
+    if ButtonTarget.matches(original, option) {
+      return .satisfied { [self] in
+        try recheck(picker, named: name, frontmost: false)
+        guard try surface.selection(of: picker) == original else { throw AgentError.stale }
+      }
+    }
+    let target = "\(surface.target) → \(name) → \(option)"
+    func item() throws -> Element? {
+      try recheck(picker, named: name)
+      guard try surface.selection(of: picker) == original else { throw AgentError.stale }
+      guard let choices = try surface.options(of: picker) else { return nil }
+      guard let item = try unique(.menuButton, named: option, in: choices), item.enabled, item.pressable else {
+        throw AgentError(.unsupported, "The dropdown does not offer that enabled option.")
+      }
+      return item
+    }
+    let step = PreparedStep(target: target, source: .unselectedOption) { [self] in
+      try recheck(picker, named: name)
+      guard try surface.selection(of: picker) == original else { throw AgentError.stale }
+      try Task.checkCancellation()
+      try surface.press(picker)
+    } check: { [self] in
+      guard let choice = try item() else { return .pending }
+      return .next(PreparedStep(target: target) { [self] in
+        guard try item() == choice else { throw AgentError.stale }
+        try Task.checkCancellation()
+        try surface.choose(choice, in: picker)
+      } check: { [self] in
+        try recheck(picker, named: name)
+        return try ButtonTarget.matches(surface.selection(of: picker), option) ? .verified : .pending
+      })
+    }
+    return .offer(ControlOffer(.openPicker, step))
+  }
+
+  private func fill(_ field: Element, named name: String?, with value: String,
+                    mode: NativeGoal.SearchMode = .fillOnly) throws -> ControlObservation {
+    let search = field.role == .searchField
+    guard mode != .run || (search && field.searchTrigger != nil) else {
+      throw AgentError(.unsupported, "This app does not expose a native search confirmation. Ask to fill the search box without submitting.")
+    }
+    guard !field.sensitive, field.enabled, field.writable else {
+      throw AgentError(.unsupported, "Choose an enabled, empty, writable text field.")
+    }
+    let target = "\(surface.target) → \(field.label)"
+    func matches() throws -> Bool {
+      try recheck(field, named: name)
+      return try surface.text(of: field, limit: value.utf16.count).utf8.elementsEqual(value.utf8)
+    }
+    func submission() -> PreparedStep {
+      PreparedStep(target: target) { [self] in
+        guard try matches() else { throw AgentError.stale }
+        try Task.checkCancellation()
+        try surface.submitSearch(field, query: value)
+      } check: {
+        guard try matches() else { throw AgentError.stale }
+        return .verified
+      }
+    }
+    // A previous fill-only request may already have prepared this exact
+    // query. Never retype it or submit another value, even with auto-approval.
+    let existing = try surface.text(of: field, limit: mode == .run ? value.utf16.count : 0)
+    if !existing.isEmpty {
+      guard mode == .run, existing.utf8.elementsEqual(value.utf8) else {
+        throw AgentError(.unsupported, "The field already contains different text. Clear it before searching.")
+      }
+      return .offer(ControlOffer(.submitSearch, submission()))
+    }
+    let step = PreparedStep(target: target,
+                            source: search ? .emptySearchField : .emptyTextField) { [self] in
+      try recheck(field, named: name)
+      guard try surface.text(of: field, limit: 0).isEmpty else { throw AgentError.stale }
+      try Task.checkCancellation()
+      try surface.fill(field, with: value)
+    } check: {
+      guard try matches() else { return .pending }
+      return mode == .run ? .next(submission()) : .verified
+    }
+    if mode == .run { return .offer(ControlOffer(.prepareSearch, step)) }
+    return .offer(ControlOffer(search ? .typeSearch : .typeText, step))
+  }
+}

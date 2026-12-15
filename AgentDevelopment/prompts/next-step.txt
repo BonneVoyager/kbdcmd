@@ -3,7 +3,12 @@ Use the latest observations. Completed steps have already happened. Do not repea
 If finish is offered, the goal is verified. Choose finish.
 For locateControl, use inspect_menus to look for an alternative when the window has no usable match.
 If the app is closed or in the background, use activate_app when offered.
-For typeSearch choose type_search for the approved empty website search box.
+For typeSearch reveal the missing search box with press_button or invoke_menu, then use type_search once for the approved empty field in an app or page.
+For runSearch activate the selected app if necessary. Only the native search field can confirm the query.
+For typeText use type_text in an approved empty field.
+Use toggle or select to reach the requested state if the control is not already set.
+Use open_picker to choose an approved dropdown option.
+Use scroll to move a verified vertical scroll bar.
 For clickPageControl choose click_page_control for the approved page link or button.
 For clickButton use press_button when a unique enabled button is offered. The runtime confirms the exact target with the user.
 Use a relevant, enabled button if present. Otherwise use inspect_menus to discover the command.

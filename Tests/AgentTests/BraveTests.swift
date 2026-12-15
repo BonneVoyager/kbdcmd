@@ -40,6 +40,316 @@ private struct WebPlanner: ModelProvider, StepPlanner {
     try await Planner.plan(request, additionalApps: [computer.app])
   }
 
+  private let searchHome = URL(string: "https://search.brave.com/")!
+  private let inspectThenType = #"Inspect the page in Brave then type "kbdcmd" into the search box"#
+  private let openThenType = #"Open Brave Search and fill its search box with "kbdcmd""#
+
+  @Test func navigationRecoversFromAMissingPageByCheckingFocusOnceWithoutReopening() async throws {
+    let computer = try browser(#","pageAccess":{"tree":"missing","focused":true}"#, address: searchHome.absoluteString)
+    var events = [String]()
+    let runtime = AgentRuntime(computer: computer, autoApprove: true, trace: { events.append($0) })
+    let result = await runtime.run(try await plan(openThenType, on: computer))
+    #expect(result.status == .success)
+    #expect(events.contains("navigation focused_document"))
+    #expect(computer.actions == [.navigate(searchHome, browser: computer.app), .web(computer.app, .typeSearch("kbdcmd"))])
+    #expect(computer.enteredSearchText == "kbdcmd")
+    #expect(!events.joined().contains("kbdcmd"))
+  }
+
+  @Test func aWindowDocumentCanIdentifyOnePageWithoutItsOwnAddress() async throws {
+    let computer = try browser(#","pageAccess":{"hasAddress":false,"windowAddress":"https://search.brave.com/"}"#,
+                               address: searchHome.absoluteString)
+    var events = [String]()
+    let runtime = AgentRuntime(computer: computer, autoApprove: true, trace: { events.append($0) })
+    let result = await runtime.run(try await plan(openThenType, on: computer))
+    #expect(result.status == .success)
+    #expect(events.contains("navigation window_address"))
+    #expect(computer.actions.count == 2)
+    #expect(computer.enteredSearchText == "kbdcmd")
+  }
+
+  @Test func inspectionCanRecoverFromPartialChromeButCannotInventAPage() async throws {
+    for focused in [true, false] {
+      let access = #","pageAccess":{"tree":"incomplete","focused":\#(focused)}"#
+      let computer = try browser(access, address: searchHome.absoluteString)
+      var events = [String]()
+      let runtime = AgentRuntime(computer: computer, autoApprove: true, trace: { events.append($0) })
+      let result = await runtime.run(try await plan("Inspect page in Brave", on: computer))
+      #expect(result.status == (focused ? .success : .limitReached))
+      if focused {
+        #expect(result.items == ["searchField · Search · enabled"])
+      } else {
+        #expect(events.filter { $0 == "page window_incomplete" }.count == 1)
+      }
+      #expect(computer.actions.isEmpty)
+    }
+  }
+
+  @Test func focusedPageStillRequiresACompleteAndUnambiguousFieldScan() async throws {
+    for truncated in [true, false] {
+      let computer = try browser(#","pageAccess":{"tree":"missing","focused":true}"#,
+                                 controls: truncated ? field : "\(field),\(field)",
+                                 address: searchHome.absoluteString, truncated: truncated)
+      let runtime = AgentRuntime(computer: computer, autoApprove: true)
+      let result = await runtime.run(try await plan(openThenType, on: computer))
+      #expect(result.status == (truncated ? .limitReached : .ambiguousTarget))
+      #expect(computer.actions == [.navigate(searchHome, browser: computer.app)])
+      #expect(computer.enteredSearchText == nil)
+    }
+  }
+
+  @Test func nativeFieldQueryRecoversAnIncompletePageWithoutRepeatingNavigationOrInput() async throws {
+    let access = #","pageAccess":{"tree":"incomplete","focused":true,"fieldQuery":[0]}"#
+    let textarea = field.replacingOccurrences(of: "searchField", with: "textArea")
+    let computer = try browser(access, controls: textarea, address: searchHome.absoluteString, truncated: true)
+    var events = [String]()
+    let runtime = AgentRuntime(computer: computer, autoApprove: true, trace: { events.append($0) })
+    let result = await runtime.run(try await plan(openThenType, on: computer))
+    #expect(result.status == .success)
+    #expect(events.contains("navigation focused_document"))
+    #expect(events.contains("page native_field_query"))
+    #expect(computer.actions == [.navigate(searchHome, browser: computer.app), .web(computer.app, .typeSearch("kbdcmd"))])
+    #expect(computer.enteredSearchText == "kbdcmd")
+    #expect(!events.joined().contains("kbdcmd"))
+  }
+
+  @Test func anIncompleteSearchCanSettleBeforeApprovalButCannotSwitchTabsOrWaitForever() async throws {
+    for (delay, swap) in [(2, false), (2, true), (15, false)] {
+      let access = #","pageAccess":{"incompleteReads":\#(delay)}"#
+      let computer = try browser(access, address: searchHome.absoluteString)
+      var observations = [String]()
+      let replacement = Change.navigate(searchHome, browser: computer.app)
+      let runtime = AgentRuntime(computer: computer, autoApprove: true, trace: { event in
+        if event == "page field_scan_incomplete" {
+          observations.append(event)
+          if swap { try? computer.prepare(replacement).perform() }
+        }
+      })
+      let result = await runtime.run(try await plan(request, on: computer))
+      #expect(observations.count == 1)
+      #expect(result.status == (swap ? .staleElement : delay == 2 ? .success : .limitReached))
+      #expect(computer.enteredSearchText == (result.status == .success ? "private search" : nil))
+      if result.status != .success { #expect(computer.actions == (swap ? [replacement] : [])) }
+    }
+  }
+
+  @Test func missingOrIncompleteSearchFieldsStopBeforeTypingWithoutPageAccessOverrides() async throws {
+    for incomplete in [true, false] {
+      let computer = try browser(controls: incomplete ? field : "", address: searchHome.absoluteString,
+                                 truncated: incomplete)
+      let runtime = AgentRuntime(computer: computer, autoApprove: true)
+      let result = await runtime.run(try await plan(openThenType, on: computer))
+      #expect(result.status == (incomplete ? .limitReached : .unsupported))
+      #expect(result.steps?.last?.partial == false)
+      #expect(computer.actions == [.navigate(searchHome, browser: computer.app)])
+      #expect(computer.enteredSearchText == nil)
+    }
+  }
+
+  @Test func anUnreliableFieldQueryCannotAuthorizeTyping() async throws {
+    let pair = "\(field),\(field)"
+    let oversized = Array(repeating: field, count: 65).joined(separator: ",")
+    let cases: [(String, [Int], Status)] = [
+      (field, [], .limitReached),
+      (field, [0, 0], .limitReached),
+      (field, [0, 1], .limitReached),
+      (pair, [1], .limitReached),
+      (pair, [0, 1], .ambiguousTarget),
+      (oversized, Array(0...64), .limitReached)
+    ]
+    for (controls, query, expected) in cases {
+      let access = #","pageAccess":{"fieldQuery":\#(query)}"#
+      let computer = try browser(access, controls: controls, address: searchHome.absoluteString, truncated: true)
+      var approvals = 0
+      let runtime = AgentRuntime(computer: computer, approve: { _, _ in approvals += 1; return true })
+      let result = await runtime.run(try await plan(request, on: computer))
+      #expect(result.status == expected)
+      #expect(approvals == 0)
+      #expect(computer.actions.isEmpty)
+    }
+  }
+
+  @Test func unresolvedNavigationReportsTheSpecificObstacleOnceAndNeverTypes() async throws {
+    let cases = [
+      (#"{"tree":"missing","focused":false}"#, "document_missing", "no webpage"),
+      (#"{"tree":"incomplete","focused":false}"#, "window_incomplete", "incomplete"),
+      (#"{"sameWindow":false}"#, "window_unconfirmed", "selected window"),
+      (#"{"hasAddress":false}"#, "address_missing", "verifiable address"),
+      (#"{"hasAddress":false,"windowAddress":"https://other.example/?private=1"}"#, "different_address", "requested address"),
+      (#"{"tree":"missing","focused":true,"hasAddress":false,"windowAddress":"https://search.brave.com/"}"#,
+        "address_missing", "verifiable address")
+    ]
+    for (access, state, message) in cases {
+      let computer = try browser(#","pageAccess":\#(access)"#, address: searchHome.absoluteString)
+      var events = [String]()
+      let runtime = AgentRuntime(computer: computer, limits: .init(step: .milliseconds(50)),
+                                 autoApprove: true, trace: { events.append($0) })
+      let result = await runtime.run(try await plan(openThenType, on: computer))
+      #expect(result.status == .verificationFailed)
+      #expect(result.message.contains(message))
+      #expect(events.filter { $0.hasPrefix("navigation ") } == ["navigation \(state)"])
+      #expect(!events.joined().contains("private"))
+      #expect(computer.actions == [.navigate(searchHome, browser: computer.app)])
+      #expect(computer.enteredSearchText == nil)
+    }
+  }
+
+  @Test func anUnverifiedOrRedirectedPageCannotInheritTheRequestedAddress() async throws {
+    let redirect = #","afterPage":{"url":"https://other.example/?private=1","controls":[\#(field)]}"#
+    for change in ["", redirect] {
+      let computer = try browser(change + #","pageAccess":{"windowAddress":"https://search.brave.com/"}"#)
+      var events = [String]()
+      let runtime = AgentRuntime(computer: computer, limits: .init(step: .milliseconds(50)),
+                                 autoApprove: true, trace: { events.append($0) })
+      let result = await runtime.run(try await plan(openThenType, on: computer))
+      #expect(result.status == .verificationFailed)
+      #expect(events.contains(change.isEmpty ? "navigation document_missing" : "navigation different_address"))
+      #expect(!events.joined().contains("private"))
+      #expect(computer.actions == [.navigate(searchHome, browser: computer.app)])
+    }
+  }
+
+  private func emptyBrowser(_ state: String) throws -> FixtureComputer {
+    try FixtureComputer(data: Data(#"""
+      {"app":"Brave Browser","bundleIdentifier":"com.brave.Browser",
+       \#(state),"afterPage":{"url":"https://search.brave.com/","controls":[\#(field)]}}
+      """#.utf8))
+  }
+
+  @Test func searchOpensOnlyTheHomepageWhenBraveIsClosedOrEmpty() async throws {
+    for state in [#""running":false"#, #""running":true"#,
+                  #""page":{"url":"about:blank","controls":[]}"#,
+                  #""page":{"url":"brave://newtab/","controls":[]}"#] {
+      for task in [request, inspectThenType] {
+        let computer = try emptyBrowser(state)
+        let plan = try await plan(task, on: computer)
+        let query = task == request ? "private search" : "kbdcmd"
+        let result = await AgentRuntime(computer: computer, autoApprove: true).run(plan)
+        #expect(result.status == .success)
+        #expect(computer.actions == [.navigate(searchHome, browser: computer.app), .web(computer.app, .typeSearch(query))])
+        #expect(computer.enteredSearchText == query)
+        #expect(plan.command.preview.contains("Brave Search"))
+      }
+    }
+  }
+
+  @Test func inspectBeforeSearchIgnoresUnrelatedLinksButNotIncompleteTrees() async throws {
+    let links = Array(repeating: #"{"role":"link","label":"Docs","enabled":true}"#, count: 150)
+    for incomplete in [false, true] {
+      let computer = try browser(controls: (links + [field]).joined(separator: ","), truncated: incomplete)
+      let overview = await AgentRuntime(computer: computer).run(try await plan("Inspect the page in Brave", on: computer))
+      #expect(overview.partial)
+      let result = await AgentRuntime(computer: computer, autoApprove: true).run(try await plan(inspectThenType, on: computer))
+      #expect(result.steps?.first?.items == ["searchField · Search · enabled"])
+      #expect(result.status == (incomplete ? .limitReached : .success))
+      #expect(computer.enteredSearchText == (incomplete ? nil : "kbdcmd"))
+      #expect(!computer.actions.contains(.navigate(searchHome, browser: computer.app)))
+    }
+  }
+
+  @Test func automaticApprovalDoesNotFollowATabChangeBetweenGoals() async throws {
+    for url in ["https://other.example/", "https://example.test/"] {
+      let other = try #require(URL(string: url))
+      let computer = try browser(#","afterPage":{"url":"\#(url)","controls":[\#(field)]}"#, address: "https://example.test/")
+      let plan = try await plan(inspectThenType, on: computer)
+      let runtime = AgentRuntime(computer: computer, autoApprove: true, trace: { event in
+        if event == "goal 2/2 typeSearch" {
+          // A new document can have the same address and an identical field.
+          try? computer.prepare(.navigate(other, browser: computer.app)).perform()
+        }
+      })
+      let result = await runtime.run(plan)
+      #expect(result.status == .staleElement)
+      #expect(computer.actions == [.navigate(other, browser: computer.app)])
+      #expect(computer.enteredSearchText == nil)
+    }
+  }
+
+  @Test func verifiedNavigationPinsTheDocumentEvenIfAnotherTabHasTheSameURL() async throws {
+    let computer = try browser(address: searchHome.absoluteString)
+    let plan = try await plan(openThenType, on: computer)
+    let go = Change.navigate(searchHome, browser: computer.app)
+    let runtime = AgentRuntime(computer: computer, autoApprove: true, trace: { event in
+      if event == "goal 2/2 typeSearch" { try? computer.prepare(go).perform() }
+    })
+    let result = await runtime.run(plan)
+    #expect(result.status == .staleElement)
+    #expect(computer.actions == [go, go])
+    #expect(computer.enteredSearchText == nil)
+  }
+
+  @Test func openingSearchAndEnteringTextHaveSeparateApprovals() async throws {
+    for accepted in 0...2 {
+      let computer = try emptyBrowser(#""running":false"#)
+      var previews: [String] = []
+      let runtime = AgentRuntime(computer: computer, approve: { preview, _ in
+        previews.append(preview)
+        return previews.count <= accepted
+      })
+      let outcome = await runtime.run(try await plan(inspectThenType, on: computer))
+      #expect(outcome.status == (accepted < 2 ? .denied : .success))
+      #expect(computer.actions.count == accepted)
+      #expect(previews.first?.contains(searchHome.absoluteString) == true)
+      #expect(previews.first?.contains("kbdcmd") == false)
+      if accepted > 0 {
+        #expect(previews.last?.contains("kbdcmd") == true)
+        #expect(previews.last?.contains("If Brave") == false)
+      }
+      #expect(computer.enteredSearchText == (accepted == 2 ? "kbdcmd" : nil))
+    }
+  }
+
+  @Test func aSlowSearchPageCanRetryReadsButNeverNavigationOrInput() async throws {
+    for delay in [2, 20] {
+      let computer = try emptyBrowser(#""running":false,"pageReadyAfter":\#(delay)"#)
+      let task = try await plan(inspectThenType, on: computer)
+      let outcome = await AgentRuntime(computer: computer, autoApprove: true).run(task)
+      #expect(outcome.status == (delay == 2 ? .success : .unsupported))
+      #expect(computer.actions.first == .navigate(searchHome, browser: computer.app))
+      #expect(computer.actions.count == (delay == 2 ? 2 : 1))
+      #expect(computer.enteredSearchText == (delay == 2 ? "kbdcmd" : nil))
+    }
+  }
+
+  @Test func previewsExplainWhenSearchWillOpenWithoutRepeatingNavigation() async throws {
+    let computer = try emptyBrowser(#""running":false"#)
+    let implicit = try await plan(inspectThenType, on: computer).command.previewOutcome
+    #expect(implicit.steps?.first?.message.contains("Brave Search") == true)
+    #expect(implicit.steps?.last?.message.contains("Brave Search") == false)
+    let explicit = try await plan(#"Open Brave Search then type "kbdcmd" into its search box without pressing Enter"#, on: computer)
+    #expect(explicit.command.preview.components(separatedBy: searchHome.absoluteString).count == 2)
+    #expect(explicit.command.preview.contains("without pressing Enter"))
+    #expect(explicit.command.previewOutcome(autoApprove: true).message.contains("[auto-approve]"))
+    #expect(computer.actions.isEmpty)
+  }
+
+  @Test func searchFallbackRequiresAnUnnamedBoxAndConfirmedEmptyBrowser() async throws {
+    for task in ["Inspect page in Brave", #"Click "More" on the page in Brave"#,
+                 #"Type "test" into the "Search docs" search box in Brave"#] {
+      let computer = try emptyBrowser(#""page":{"url":"brave://newtab/","controls":[]}"#)
+      let outcome = await AgentRuntime(computer: computer, autoApprove: true).run(try await plan(task, on: computer))
+      #expect(outcome.status == .unsupported)
+      #expect(computer.actions.isEmpty)
+    }
+    for state in [#""dialog":true"#, #""page":{"url":"brave://settings/","controls":[]}"#,
+                  #""page":{"url":"https://example.test/","controls":[]}"#,
+                  #""page":{"url":"https://example.test/","controls":[],"truncated":true}"#,
+                  #""fault":"permissionDenied""#, #""pageReadyAfter":10"#] {
+      let computer = try emptyBrowser(state)
+      let outcome = await AgentRuntime(computer: computer, autoApprove: true).run(try await plan(inspectThenType, on: computer))
+      #expect(outcome.status != .success)
+      #expect(computer.actions.isEmpty)
+    }
+  }
+  @Test func anExplicitDestinationNeverFallsBackToAnotherWebsite() async throws {
+    let computer = try emptyBrowser(#""running":false"#)
+    let task = #"Open https://example.test/ in Brave then type "kbdcmd" into the search box"#
+    let result = await AgentRuntime(computer: computer, autoApprove: true).run(try await plan(task, on: computer))
+    #expect(result.status != .success)
+    #expect(computer.actions == [.navigate(URL(string: "https://example.test/")!, browser: computer.app)])
+    #expect(computer.enteredSearchText == nil)
+  }
+
   @Test func explicitSearchSyntaxAndNoSubmission() async throws {
     let computer = try browser()
     for task in [request, "Type private search into the search field in Brave Browser",
@@ -239,7 +549,7 @@ private struct WebPlanner: ModelProvider, StepPlanner {
                             ("wrongText", .verificationFailed), ("permissionDenied", .permissionDenied)] {
       let computer = try browser(#","active":true,"fault":"\#(fault)""#)
       let task = try await plan(request, on: computer)
-      let result = await AgentRuntime(computer: computer, approve: { _, _ in true }).run(task)
+      let result = await AgentRuntime(computer: computer, autoApprove: true).run(task)
       #expect(result.status == status)
       #expect(computer.actions.count == (status == .verificationFailed ? 1 : 0))
       if status == .verificationFailed { #expect(result.partial) }
@@ -369,8 +679,8 @@ private struct WebPlanner: ModelProvider, StepPlanner {
   }
 
   @Test func browserNavigationHasASeparateDestinationAndApproval() async throws {
-    let computer = try browser()
     let url = try #require(URL(string: "https://example.test/books?q=Poland"))
+    let computer = try browser(#","afterPage":{"url":"\#(url.absoluteString)","controls":[]}"#)
     let brave = try await plan("Open \(url) in Brave", on: computer)
     let safari = try await plan("Open \(url)", on: computer)
     #expect(brave.command == .openWebsite(url, browser: computer.app))

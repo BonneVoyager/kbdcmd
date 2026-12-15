@@ -5,17 +5,32 @@ import Core
 
 /// Resolve the prompt only when inference is actually requested. Exact commands
 /// and the rules suite remain usable even while a prompt is being edited.
-struct LocalPlanner: ModelProvider, StepPlanner {
+struct LocalPlanner: TaskPlanner, StepPlanner {
   let promptPath: String?
 
   func suggest(for request: String, scope: IntentScope) async throws -> Route {
-    let prompt = try Development.prompt(path: promptPath, filename: scope == .page ? "page.txt" : "planner.txt")
+    let filename = switch scope {
+    case .page: "page.txt"
+    case .application: "planner.txt"
+    case .bound: "intent.txt"
+    }
+    let prompt = try Development.prompt(path: promptPath, filename: filename)
     return try await ApplePlanner(instructions: prompt).suggest(for: request, scope: scope)
   }
 
   func nextStep(for context: DecisionContext) async throws -> UIAction {
     let prompt = try Development.prompt(path: nil, filename: "next-step.txt")
     return try await ApplePlanner(instructions: prompt).nextStep(for: context)
+  }
+
+  func chooseControl(for context: ControlContext) async throws -> String {
+    let prompt = try Development.prompt(path: nil, filename: "controls.txt")
+    return try await ApplePlanner(instructions: prompt).chooseControl(for: context)
+  }
+
+  func proposeGoals(for request: String, choices: [String]) async throws -> [String] {
+    let prompt = try Development.prompt(path: nil, filename: "task-plan.txt")
+    return try await ApplePlanner(instructions: prompt).proposeGoals(for: request, choices: choices)
   }
 }
 
@@ -65,7 +80,13 @@ enum Development {
     return prompt
   }
 
-  @MainActor static func fixture(_ name: String, directory: URL? = nil) throws -> FixtureComputer {
+  @MainActor static func fixture(_ name: String, directory: URL? = nil) throws -> FixtureWorkspace {
+    let names = name.components(separatedBy: ",")
+    guard names.count <= Planner.maximumGoals else { throw Planner.invalidGoalCount }
+    return try FixtureWorkspace(names.map { try loadApp($0, directory: directory) })
+  }
+
+  @MainActor private static func loadApp(_ name: String, directory: URL?) throws -> FixtureComputer {
     let file: URL
     if directory == nil && (name.contains("/") || name.hasSuffix(".json")) {
       file = URL(fileURLWithPath: name)
@@ -87,11 +108,13 @@ enum Development {
     let task: String
     let expected: Status
     let route: Route?
+    let steps: [Route]?
     let approve: Bool?
     let note: String?
     let document: String?
     let presses: [String]?
     let searchText: String?
+    let controls: [UIAction]?
     let pageClicks: [String]?
     let items: [String]?
     let partial: Bool?
@@ -115,7 +138,9 @@ extension Runner {
       let passed: Bool
       let status: Status
       let suggestion: Route?
+      let suggestions: [Route]?
       let route: Route?
+      let steps: [Route]?
       let calls: Int
       let decisions: [UIAction]
       let partial: Bool
@@ -130,20 +155,22 @@ extension Runner {
       let fixture = try Development.fixture(scenario.fixture, directory: directory)
       let existingDocuments = fixture.documents
       let start = ContinuousClock.now
-      var suggestion: Route?
+      var suggestions: [Route] = []
       let outcome = await runTask(scenario.task, model: model, fixture: fixture,
-                                  approveSimulation: scenario.approve ?? true) { suggestion = $0 }
+                                  approveSimulation: scenario.approve ?? true) { suggestions.append($0) }
       if outcome.status == .cancelled { return 130 }
       let duration = start.duration(to: .now).components
       let elapsed = Int(duration.seconds * 1_000 + duration.attoseconds / 1_000_000_000_000_000)
       var failures: [String] = []
       if outcome.status != scenario.expected { failures.append("expected \(scenario.expected.rawValue)") }
       if let route = scenario.route, route != outcome.route { failures.append("expected \(route.rawValue)") }
+      let steps = outcome.steps?.compactMap(\.route)
+      if let expected = scenario.steps, expected != steps { failures.append("goal order") }
       if let items = scenario.items, items != outcome.items { failures.append("items") }
       if let partial = scenario.partial, partial != outcome.partial { failures.append("partial") }
       if let decisions = scenario.decisions, decisions != outcome.decisions { failures.append("decisions") }
       let presses = fixture.actions.compactMap { action -> String? in
-        if case .pressButton(let app, let title) = action, app == fixture.app { return title }
+        if case .pressButton(_, let title) = action { return title }
         return nil
       }
       if presses != (scenario.presses ?? []) { failures.append("button presses") }
@@ -156,8 +183,9 @@ extension Runner {
         return nil
       }
       if clicks != (scenario.pageClicks ?? []) { failures.append("page clicks") }
-      if fixture.enteredSearchText != scenario.searchText ||
-          pageActions.count - clicks.count != (scenario.searchText == nil ? 0 : 1) {
+      if fixture.controlActions != (scenario.controls ?? []) { failures.append("native control actions") }
+      let searches = pageActions.count - clicks.count + fixture.controlActions.filter { $0 == .typeSearch }.count
+      if fixture.enteredSearchText != scenario.searchText || searches != (scenario.searchText == nil ? 0 : 1) {
         failures.append("search input")
       }
       if let note = scenario.note {
@@ -171,8 +199,11 @@ extension Runner {
         failures.append("unexpected document change")
       }
       let passed = failures.isEmpty
+      let classifiedSteps = suggestions.count > 1 || (steps != nil && suggestions.first != .workflow)
       results.append(Result(id: scenario.id, failedChecks: failures, passed: passed, status: outcome.status,
-                            suggestion: suggestion, route: outcome.route, calls: outcome.calls, decisions: outcome.decisions,
+                            suggestion: classifiedSteps ? nil : suggestions.first,
+                            suggestions: classifiedSteps && !suggestions.isEmpty ? suggestions : nil,
+                            route: outcome.route, steps: steps, calls: outcome.calls, decisions: outcome.decisions,
                             partial: outcome.partial, milliseconds: elapsed))
       if !options.json {
         let detail = passed ? "" : "  " + failures.joined(separator: ", ")

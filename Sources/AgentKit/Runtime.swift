@@ -15,27 +15,37 @@ public struct RunLimits {
 /// One session per request. No planner input can create an executable step.
 @MainActor public final class AgentRuntime {
   public typealias Approval = @MainActor (_ preview: String, _ target: String) async throws -> Bool
+  /// A zero-based choice narrows the target. It never approves the operation.
+  public typealias Clarification = @MainActor (_ target: String, _ labels: [String]) async throws -> Int?
 
   private let computer: any Computer
   private let stepPlanner: (any StepPlanner)?
   private var history: [UIAction] = []
+  private var completedGoals: [Route] = []
   private var decisions: [UIAction] = []
+  private let autoApprove: Bool
   private let approve: Approval
+  private let clarify: Clarification?
   private let trace: (String) -> Void
   private let limits: RunLimits
   private var calls = 0
-  private var didAttemptChange = false
+  private var changeAttempts = 0
+  private var expectedPage: PageIdentity?
   private var deadline = ContinuousClock.now
   private var started = false
 
   public init(computer: any Computer, limits: RunLimits = .init(), stepPlanner: (any StepPlanner)? = nil,
+              autoApprove: Bool = false,
+              clarify: Clarification? = nil,
               trace: @escaping (String) -> Void = { _ in },
               approve: @escaping Approval = { _, _ in
                 throw AgentError(.approvalRequired, "Interactive approval is required.")
               }) {
     self.computer = computer
     self.stepPlanner = stepPlanner
+    self.autoApprove = autoApprove
     self.approve = approve
+    self.clarify = clarify
     self.trace = trace
     self.limits = limits
   }
@@ -45,25 +55,47 @@ public struct RunLimits {
     started = true
     deadline = .now.advanced(by: limits.task)
     let command = plan.command
+    let goals = command.steps
+    var completed: [Outcome] = []
+    var executing = false
+    var stepCalls = 0
+    var stepDecisions = 0
+    var priorChanges = 0
     do {
       try checkTime()
       try command.validate()
-      if let app = command.targetApp { try computer.checkTarget(app) }
-      // Check the whole task before even activating an app. The adapter checks
-      // again at the actual point of use in case the grant changes.
-      switch command {
-      case .open, .listApps: break
-      case .inspectUI, .locateControl, .clickButton, .findMenu, .listFolder, .showFind, .setSidebar,
-           .createNote, .writeTextEdit, .openWebsite, .inspectPage, .web:
-        try computer.requireAccessibility()
+      // Check every destination before the first change. Resolve live controls
+      // only at their own step, after earlier steps have changed the UI.
+      for goal in goals {
+        if let app = goal.targetApp { try computer.checkTarget(app) }
       }
-      if plan.confirmInterpretation && !command.needsApproval {
+      if command.requiresAccessibility { try computer.requireAccessibility() }
+      if plan.confirmInterpretation {
         try await confirm(command.preview, target: "Model interpretation")
       }
-      let result = try await execute(command)
-      try checkTime()
-      return Outcome(.success, result.message, route: command.route, calls: calls,
-                     partial: result.partial, items: result.items, decisions: decisions)
+      for (index, goal) in goals.enumerated() {
+        executing = true
+        stepCalls = calls
+        stepDecisions = decisions.count
+        priorChanges = changeAttempts
+        history.removeAll(keepingCapacity: true)
+        if goal.targetApp?.isBrave != true { expectedPage = nil }
+        if goals.count > 1 { trace("goal \(index + 1)/\(goals.count) \(goal.route.rawValue)") }
+        try checkTime()
+        let result = try await execute(goal.resolvingResults(completed), next: goals.dropFirst(index + 1).first)
+        try checkTime()
+        let outcome = Outcome(.success, result.message, route: goal.route, calls: calls - stepCalls,
+                              partial: result.partial, items: result.items, decisions: Array(decisions.dropFirst(stepDecisions)))
+        if goals.count == 1 { return outcome }
+        completed.append(outcome)
+        completedGoals.append(goal.route)
+        executing = false
+        guard !result.partial || index == goals.count - 1 else {
+          throw AgentError(.limitReached, "Goal \(index + 1) returned incomplete results. Stopped before the next goal.")
+        }
+      }
+      return Outcome(.success, "Completed all \(goals.count) goals.", route: .workflow, calls: calls,
+                     partial: completed.contains(where: \.partial), decisions: decisions, steps: completed)
     } catch {
       let failure: AgentError
       if error is CancellationError {
@@ -71,13 +103,25 @@ public struct RunLimits {
       } else {
         failure = error as? AgentError ?? AgentError(.verificationFailed, "The Mac did not confirm the requested result.")
       }
-      return Outcome(failure.status, failure.message, route: command.route, calls: calls,
-                     partial: didAttemptChange, decisions: decisions)
+      var message = failure.message
+      if executing, goals.count > 1 {
+        let index = completed.count
+        message = "Stopped at goal \(index + 1) of \(goals.count). " + message
+        completed.append(Outcome(failure.status, failure.message, route: goals[index].route, calls: calls - stepCalls,
+                                 partial: changeAttempts > priorChanges, decisions: Array(decisions.dropFirst(stepDecisions))))
+      }
+      return Outcome(failure.status, message, route: command.route, calls: calls,
+                     partial: changeAttempts > 0 || completed.contains(where: \.partial), decisions: decisions,
+                     steps: goals.count > 1 ? completed : nil)
     }
   }
 
-  private func execute(_ command: Command) async throws -> Outcome {
+  private func execute(_ command: Command, next: Command?) async throws -> Outcome {
     switch command {
+    case .useResults: throw Planner.missingSource
+    case .native(let app, let goal):
+      return try await resolve(goal, in: app, for: command)
+    case .workflow: throw AgentError(.invalidInput, "Nested plans are unsupported.")
     case .listApps:
       let apps = try observe("list_apps") { try computer.runningApps() }
       return Outcome(.success, "Running supported apps", items: apps.map(\.approvalName))
@@ -89,15 +133,25 @@ public struct RunLimits {
     case .locateControl(let app, let title):
       return try await locate(title, in: app, for: command)
     case .inspectPage(let app, let title):
-      let page = try await observePage("inspect_page") { try computer.inspectPage(app, matching: title) }
-      return Outcome(.success, "Page controls on \(page.origin)", partial: page.truncated, items: page.items)
-    case .web(let app, let action):
-      guard try activity(app) != .closed else {
-        throw AgentError(.unsupported, "Open an HTTPS page in Brave first.")
+      // Limit the overview to the controls the next goal needs. Unrelated
+      // links must not crowd a search box out of the inspection results.
+      let searchOnly = title == nil && next?.route == .typeSearch
+      let page = try await readPage("inspect_page", in: app, allowSearch: command.allowsSearchFallback(before: next)) {
+        try computer.inspectPage(app, matching: title, searchOnly: searchOnly)
       }
-      let step = try await observePage("resolve_target") { try computer.prepare(.web(app, action)) }
+      try expectedPage?.verify(page.identity)
+      expectedPage = page.identity
+      let label = searchOnly ? "Search boxes" : "Page controls"
+      return Outcome(.success, "\(label) on \(page.origin)", partial: page.truncated, items: page.items)
+    case .web(let app, let action):
+      let step = try await readPage("resolve_target", in: app, allowSearch: command.allowsSearchFallback(before: next)) {
+        try computer.prepare(.web(app, action))
+      }
+      try expectedPage?.verify(step.pageIdentity)
+      if step.usedFieldQuery { trace("page native_field_query") }
+      expectedPage = nil
       guard let fact = step.source else { throw AgentError.stale }
-      try await interact(step, in: app, for: command, preview: command.preview, facts: [.pageInspected, fact],
+      try await interact(step, in: app, for: command, preview: command.actionPreview, facts: [.pageInspected, fact],
                          action: command.route == .typeSearch ? .typeSearch : .clickPageControl)
       switch fact {
       case .emptySearchField: return Outcome(.success, "Verified the text in the page search box. Enter was not pressed.")
@@ -121,6 +175,11 @@ public struct RunLimits {
       let paths = try observe("get_menus") { try computer.menuPaths(in: app, matching: title) }
       guard !paths.isEmpty else { throw AgentError(.unsupported, "No matching menu item was exposed.") }
       return Outcome(.success, "Matching menu items in \(app.rawValue)", items: paths)
+    case .listMenus(let app, let section):
+      let items = try observe("get_menus") { try computer.listMenus(in: app, section: section) }
+      guard !items.isEmpty else { throw AgentError(.unsupported, "The app did not expose the requested menu.") }
+      return Outcome(.success, "Menus in \(app.rawValue)", partial: items.count > InterfaceSummary.limit,
+                     items: Array(items.prefix(InterfaceSummary.limit)))
     case .listFolder:
       let folder = try observe("inspect_folder") { try computer.currentFolder() }
       return Outcome(.success, "Observed items in \(folder.name)", partial: folder.truncated, items: folder.items)
@@ -129,9 +188,7 @@ public struct RunLimits {
     case .setSidebar(let visible):
       return try await resolve(.sidebar(visible), for: command)
     case .openWebsite(let url, let browser):
-      let step = try prepare(.navigate(url, browser: browser))
-      try await confirm(command.preview, target: step.target)
-      try await perform(step, action: .openWebsite)
+      try await navigate(to: url, in: browser)
       return Outcome(.success, "\(browser.rawValue) shows the requested address.")
     case .writeTextEdit(let text):
       try await bringForward(.textEdit, for: command, approval: command.preview)
@@ -153,6 +210,101 @@ public struct RunLimits {
     }
   }
 
+  private func resolve(_ goal: NativeGoal, in app: AgentApp, for command: Command) async throws -> Outcome {
+    let session = try observe("get_state") { try computer.controls(in: app, for: goal) }
+    var menus = false
+    var retries = 3
+    var changed = false
+    while true {
+      var state = try observe(menus ? "get_menus" : "resolve_target") { try session.observe(includingMenus: menus) }
+      if case .clarify(let target, let labels, let bind) = state {
+        guard !autoApprove, let clarify else {
+          throw AgentError(.ambiguousTarget, "Several search boxes match. Name the box explicitly or use an interactive terminal without --auto-approve.")
+        }
+        try charge(UIAction.askUser.rawValue)
+        guard let index = try await clarify(target, labels) else { throw AgentError(.cancelled, "No target selected.") }
+        guard labels.indices.contains(index) else { throw AgentError(.ambiguousTarget, "No matching choice.") }
+        history.append(.askUser)
+        state = try observe("resolve_target") { try bind(index) }
+      }
+      switch state {
+      case .clarify: throw AgentError.stale
+      case .satisfied(let verify):
+        try observe("verify_goal", verify)
+        decisions.append(.finish)
+        return Outcome(.success, goal.result)
+      case .read(let target, let read):
+        try await confirm(command.actionPreview, target: target)
+        decisions.append(.readText)
+        let value = try observe(UIAction.readText.rawValue, read)
+        return Outcome(.success, goal.result, items: [value])
+      case .inspectMenus:
+        guard !menus, !changed else { throw AgentError.stale }
+        menus = true
+        history.append(.inspectMenus)
+      case .waiting(let reason):
+        guard !changed, retries > 0 else { throw reason.error }
+        trace("observed \(reason.rawValue)")
+        retries -= 1
+        try charge(UIAction.waitForChange.rawValue)
+        history.append(.waitForChange)
+        try await computer.waitForChange()
+      case .offers(let offers):
+        guard let offer = try await select(offers, for: goal, in: app, menus: menus) else {
+          guard !menus, !changed else { throw AgentError.stale }
+          history.append(.inspectMenus)
+          decisions.append(.inspectMenus)
+          menus = true
+          continue
+        }
+        guard !changed || offer.completesGoal else { throw AgentError.stale }
+        let activation = try prepare(.activate(app))
+        try await confirm(offer.preview ?? command.actionPreview, target: offer.step.target)
+        try await bringForward(app, for: command, boundActivation: activation)
+        decisions.append(offer.action)
+        try await perform(offer.step, action: offer.action)
+        history.append(offer.action)
+        if offer.completesGoal {
+          return Outcome(.success, goal.result)
+        }
+        changed = true
+        menus = false
+      }
+    }
+  }
+
+  /// A model may request another observation instead of pressing the visible
+  /// search button. No AX string, target identity or field content crosses this
+  /// boundary. A result from any earlier observation fails the lookup.
+  private func select(_ offers: [ControlOffer], for goal: NativeGoal, in app: AgentApp,
+                      menus: Bool) async throws -> ControlOffer? {
+    guard let first = offers.first else { throw AgentError.stale }
+    guard let stepPlanner else { return first }
+    var actions = offers.map(\.action)
+    if !menus && actions == [.pressButton] { actions.append(.inspectMenus) }
+    let references = actions.enumerated().map { index, action in
+      ControlReference(id: "r\(calls)e\(index + 1)", action: action, role: goal.role(for: action))
+    }
+    var facts: [UIFact] = [.windowInspected]
+    if menus { facts.append(.menusInspected) }
+    facts += offers.compactMap { $0.step.source }
+    let decision = DecisionContext(goal: goal.route, app: app.plannerName, facts: facts,
+                                   options: actions, history: Array(history.suffix(6)))
+    let context = ControlContext(decision: decision, completed: completedGoals, references: references,
+                                 constraint: goal.constraint)
+    trace("available " + references.map { "\($0.id) \($0.action.rawValue)" }.joined(separator: ", "))
+    try charge("choose_control")
+    let id = try await stepPlanner.chooseControl(for: context)
+    try checkTime()
+    guard id != "stop" else { throw AgentError(.unsupported, "The planner could not identify a safe next step.") }
+    guard let index = references.firstIndex(where: { $0.id == id }) else {
+      throw AgentError(.verificationFailed, "The control reference does not belong to the current observation.")
+    }
+    trace("next \(references[index].action.rawValue)")
+    if references[index].action == .inspectMenus { return nil }
+    return offers[index]
+  }
+
   private func interact(_ step: PreparedStep, in app: AgentApp, for command: Command,
                         preview: String, facts: [UIFact], action: UIAction) async throws {
     let activation = try prepare(.activate(app))
@@ -164,8 +316,12 @@ public struct RunLimits {
 
   private func confirm(_ preview: String, target: String) async throws {
     try checkTime()
-    trace("approval")
-    guard try await approve(preview, target) else { throw AgentError(.denied, "Approval declined.") }
+    if autoApprove {
+      trace("auto_approved")
+    } else {
+      trace("approval")
+      guard try await approve(preview, target) else { throw AgentError(.denied, "Approval declined.") }
+    }
     try checkTime()
   }
 
@@ -173,16 +329,51 @@ public struct RunLimits {
     try observe("resolve_target") { try computer.prepare(change) }
   }
 
+  private func navigate(to url: URL, in browser: AgentApp) async throws {
+    let step = try prepare(.navigate(url, browser: browser))
+    try await confirm(Command.openWebsite(url, browser: browser).preview, target: step.target)
+    try await perform(step, action: .openWebsite)
+    if browser.isBrave {
+      guard let identity = step.pageIdentity, url.matchesWebAddress(identity.url) else { throw AgentError.stale }
+      expectedPage = identity
+    }
+  }
+
+  private func readPage<T>(_ name: String, in app: AgentApp, allowSearch: Bool,
+                           _ read: () throws -> T) async throws -> T {
+    do {
+      if try activity(app) == .closed { throw EmptyBraveTab() }
+      return try await observePage(name, read)
+    } catch is EmptyBraveTab {
+      guard expectedPage == nil else { throw AgentError.stale }
+      guard allowSearch else { throw AgentError(.unsupported, "Open an HTTPS page in Brave first.") }
+      trace("open_brave_search")
+      try await navigate(to: .braveSearch, in: app)
+      do { return try await observePage(name, read) }
+      catch is EmptyBraveTab { throw AgentError.stale }
+    }
+  }
+
   private func observePage<T>(_ name: String, _ read: () throws -> T) async throws -> T {
     let end = ContinuousClock.now.advanced(by: min(limits.step, .seconds(1)))
-    for attempt in 1...5 {
+    var retries = 4
+    var last: NavigationObservation?
+    while true {
       do { return try observe(name, read) }
-      catch is PageNotReady {
-        guard attempt < 5, ContinuousClock.now < end else { break }
+      catch let loading as PageNotReady {
+        if let page = loading.identity {
+          try expectedPage?.verify(page)
+          expectedPage = page
+        }
+        if last != loading.observation {
+          last = loading.observation
+          trace("page \(loading.observation.rawValue)")
+        }
+        guard retries > 0, ContinuousClock.now < end else { throw loading.failure }
+        retries -= 1
         try await computer.waitForChange()
       }
     }
-    throw AgentError(.unsupported, "Brave did not expose a page. Select a loaded HTTPS tab and try again.")
   }
 
   private func observe<T>(_ name: String, _ read: () throws -> T) throws -> T {
@@ -235,7 +426,7 @@ public struct RunLimits {
     if window.truncated { facts.append(.windowIncomplete) }
     if disabled { facts.append(.controlDisabled) }
     var items = matches.map(\.description)
-    let options: [UIAction] = matches.isEmpty || disabled ? [.inspectMenus] : [.finish, .inspectMenus]
+    let options: [UIAction] = matches.isEmpty || disabled ? [.inspectMenus] : [.finish]
     if try await decide(command, facts: facts, options: options) == .inspectMenus {
       let paths = try observe("get_menus") { try computer.menuPaths(in: app, matching: title) }
       guard !paths.isEmpty || !items.isEmpty else {
@@ -320,19 +511,32 @@ public struct RunLimits {
       // Never change state if there is no budget left to verify that change.
       try charge(current.rawValue, reserving: current.requiredNextAction == nil ? 1 : 3)
       let end = ContinuousClock.now.advanced(by: limits.step)
-      didAttemptChange = true
+      changeAttempts += 1
       try step.perform()
       try charge("verify")
+      var last: NavigationObservation?
       while true {
         try checkTime()
-        try checkVerificationTime(end)
+        try checkVerificationTime(end, last: last)
         let check = try step.verify()
         try checkTime()
-        try checkVerificationTime(end)
+        try checkVerificationTime(end, last: last)
         switch check {
+        case .navigation(let observation):
+          guard current == .openWebsite else { throw AgentError.stale }
+          if last != observation {
+            last = observation
+            trace("navigation \(observation.rawValue)")
+          }
+          try await computer.waitForChange()
+        case .arrived(let page):
+          guard current == .openWebsite else { throw AgentError.stale }
+          step.pageIdentity = page.identity
+          trace("navigation \(page.source.rawValue)")
+          return
         case .verified:
           guard current.requiredNextAction == nil else {
-            throw AgentError(.verificationFailed, "Could not verify the new editor and text.")
+            throw AgentError(.verificationFailed, "Could not verify the required follow-up action.")
           }
           return
         case .next(let next):
@@ -347,8 +551,9 @@ public struct RunLimits {
     }
   }
 
-  private func checkVerificationTime(_ end: ContinuousClock.Instant) throws {
+  private func checkVerificationTime(_ end: ContinuousClock.Instant, last: NavigationObservation?) throws {
     guard ContinuousClock.now < end else {
+      if let problem = last?.problem { throw AgentError(.verificationFailed, problem) }
       throw AgentError(.verificationFailed, "Could not verify the result in time. Check the app before retrying.")
     }
   }

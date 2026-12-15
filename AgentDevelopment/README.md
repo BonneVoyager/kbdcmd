@@ -18,6 +18,63 @@ For TextEdit, select the TextEdit fixture. The simulation checks that the origin
 "$agent" --planner apple --fixture textedit --trace "Open TextEdit and write Hello world"
 ```
 
+## Plan a task across apps
+
+Start with a preview. It lists the goals without reading a window or folder. Goals marked `[approval]` ask for confirmation by default in a live run. Then run the same request against a simulated workspace.
+
+```sh
+task="Open Finder then list the current folder and put the results in a new TextEdit document"
+"$agent" --dry-run "$task"
+"$agent" --fixture finder,textedit --trace "$task"
+```
+
+The simulation activates Finder, reads its visible file names and verifies that the new document contains one name per line. One of the fixture names looks like an instruction. It stays literal text. For a live task, return to your terminal to check the destination and exact contents before approving the write.
+
+| What to try | Fixtures | Request |
+| --- | --- | --- |
+| Name a local note | `finder,notes` | `List Finder folder then create a note titled "My files" with the results` |
+| Launch two apps | `maple,harbor` | `Open Maple Studio and Harbor Desk` |
+| Copy a short field | `harbor,textedit` | `Read the "Project" field in Harbor Desk then copy it to a new TextEdit document` |
+| Use a control after writing | `textedit` | `Open TextEdit and write "A then B" then show Find` |
+| Act on a named button | `chatgpt` | `Locate "New Chat" in ChatGPT and click it, then inspect it` |
+| Fill a website search box | `brave` | `Open https://example.test/ in Brave then inspect the page then type "demo" into the search box` |
+| Specify an order | `notes,textedit` | `Before opening Notes, inspect TextEdit` |
+
+Use `then` or a semicolon between explicit goals. Quote labels, note titles and literal text with double quotes, especially when they contain words such as “then” or “and”. Short references like “inspect it” use the previous goal's app or page. “The results” uses the latest list, inspection, lookup or field read. Only a new unsaved TextEdit document or a new, titled local note can receive those results. Empty, incomplete or oversized results stop the copy. The document limit is 1,800 UTF-8 bytes.
+
+You can also describe the outcome. On a Mac with Apple Intelligence available, try the [on-device planning scenarios](scenarios/planning.json).
+
+```sh
+"$agent" --planner apple --fixture finder,textedit --trace \
+  "Create a new TextEdit document containing the file names in the current Finder folder"
+"$agent" --planner apple --scenarios AgentDevelopment/scenarios/planning.json
+```
+
+Swift builds a short list of permitted goals from the named system apps, actions and data source. The model proposes an order using only those goal IDs. Swift rejects missing, repeated, invented or inconsistent goals and binds any quoted note title itself. For a rephrased single action, Swift identifies the app and replaces quoted arguments with placeholders before asking the model to choose an intent. It restores the original values only for a matching interpretation. A new app named in a later clause takes precedence over the earlier target.
+
+One task can contain up to six goals. All share the same 25-call and 120-second limits. The runtime checks the whole plan, app identities and required Accessibility access before the first change. If a live plan needs confirmation, run it from an interactive terminal. It observes controls as each goal starts and verifies each change before continuing.
+
+A refusal, stale target, failed verification or incomplete intermediate result stops the task. Earlier changes remain in place. Check the per-goal `steps` in `--json` output before retrying.
+
+## Choose when to confirm
+
+| Action | Default live behavior |
+| --- | --- |
+| List, inspect, locate or look up a menu | Runs without a prompt |
+| Open a supported built-in app, show TextEdit Find or toggle the Finder sidebar | Runs without a prompt |
+| Launch or focus a third-party app, press a named button, open a website, fill a search box or run a native search | Review the target and type `yes` |
+| Read a named field, change a native control, scroll or reveal search | Review the field or control and type `yes` |
+| Write a new TextEdit document or a local note | Review the destination and exact text |
+
+These defaults apply to both planners. For example, `--planner apple "Open Calculator and TextEdit"` runs without asking you to approve the model's interpretation. If an inferred plan includes a protected action, you review the plan first and the exact operation once the target is known.
+
+Add `--auto-approve` to a trusted request to skip all of its confirmation prompts. This includes any resolved text from a prior goal. The flag expires when the command ends. It does not grant Accessibility, broaden the command set, override blocked actions or skip verification. `--trace` prints `auto_approved` at each skipped prompt. Without the flag, a live workflow that needs approval requires an interactive terminal before the first goal can run.
+
+```sh
+"$agent" --dry-run 'Open Brave Search then type "kbdcmd" into the search box'
+"$agent" --fixture brave-blank --trace --auto-approve 'Open Brave Search then type "kbdcmd" into the search box'
+```
+
 ## Watch the agent use the UI
 
 Give the same goal to three starting states. The simulation makes no changes to TextEdit. Use `--planner rules` to exercise the loop without Apple Intelligence.
@@ -42,6 +99,56 @@ Use `Inspect` for a read-only overview and `Locate` for a named control. Neither
 "$agent" --fixture finder --trace "Show sidebar in Finder"
 "$agent" --fixture finder-visible --trace "Show sidebar in Finder"
 ```
+
+## Work with native controls
+
+Use **Search** when you want the agent to run a query. **Type** and **Fill** leave the query in the box unless you explicitly add **and search**. Compare these requests in simulated Notes.
+
+```sh
+"$agent" --fixture notes --trace 'Open Notes and search for "quarterly report"'
+"$agent" --fixture notes --trace 'Open Notes and put "quarterly report" in the search box, and search'
+"$agent" --fixture notes --trace 'Open Notes and put "quarterly report" in the search box, but don’t search yet.'
+```
+
+The first two runs use `runSearch`. After approval, the agent fills an empty field or reuses the exact same query. It checks the app, window, field and query before `submit_search`. It uses the field’s [Accessibility confirmation action](https://developer.apple.com/documentation/applicationservices/kaxconfirmaction) or its own linked Search button. A different existing query, an ordinary text field or a missing confirmation control stops the request. An uncertain submission is never retried. Success means the app acknowledged the search and the query matched on readback. The agent does not read the results or count matches.
+
+The third run uses `typeSearch`. It stops after checking the text. Apps can still search or transmit suggestions as you type. Website search in Brave remains fill-only.
+
+Try preparing a query in three unfamiliar apps. These fixtures share one resolver with the Mac adapter. Each begins with a different interface.
+
+```sh
+"$agent" --fixture maple --trace 'Open Maple Studio and put "quarterly report" in the search box, but don’t search yet.'
+"$agent" --fixture quarry --trace 'Type "quarterly report" into the search box in Quarry Journal'
+"$agent" --fixture harbor --trace 'Fill the search field in Harbor Desk with "quarterly report"'
+```
+
+Maple Studio has a **Search** button. Quarry Journal offers **Edit → Find → Find…**. Harbor Desk already has a search field. The first two runs reveal the field and inspect the window again. All three require an empty, writable box, insert the exact text once and read it back.
+
+| Request | Fixture | What the agent checks |
+| --- | --- | --- |
+| `List menus in Quarry Journal` | `quarry` | Top-level menu names |
+| `List the "Edit" menu in Quarry Journal` | `quarry` | Paths under the specified menu, up to 32 entries |
+| `Invoke menu "Edit > Find > Find" in Quarry Journal` | `quarry` | Only a Find or Search path that reveals a search box |
+| `Show the search box in Maple Studio` | `maple` | The box is visible. No text is entered. |
+| `Type "draft" into the "Search projects" search box in Cedar` | `two-fields` | Exact label when more than one field is present |
+| `Locate "Project" in Harbor Desk` | `harbor` | Only the matching field's role and state. Field and row labels stay private. |
+| `Type "Atlas" into the "Title" field in Harbor Desk` | `harbor` | The field is empty before the write and matches the text afterward |
+| `Read the "Project" field in Harbor Desk` | `harbor` | One named field, read after approval |
+| `Turn on "Word wrap" in Harbor Desk` | `harbor` | Current state before pressing and the requested state afterward |
+| `Select "Compact" in Harbor Desk` | `harbor` | A radio button or tab exposed as a radio button |
+| `Select "Compact" from "Layout" in Harbor Desk` | `harbor` | One named dropdown, one enabled option and the resulting selection |
+| `Scroll down in Harbor Desk then select the "Drafts" row` | `harbor` | One vertical scrollbar moves by up to 20% of its range, then the named row is selected without opening it |
+
+Use the exact installed app name or bundle identifier in a live command. A closed app needs an explicit `Open` step. Start with `--dry-run` to check the plan. It cannot establish which controls the window will expose. Remove `--dry-run` to try the command and review each proposed change.
+
+```sh
+~/bin/kbdcmd-agent --dry-run 'Open Notes and put "quarterly report" in the search box, but don’t search yet.'
+~/bin/kbdcmd-agent --dry-run 'Open Slack and put "quarterly report" in the search box, but don’t search yet.'
+```
+
+Native field operations are limited to one line of at most 1,024 UTF-8 bytes. Requests reject control and formatting characters, including the zero-width joiner in some emoji. Existing text is preserved. Secure fields, document bodies, web content, dialogs and known sensitive targets are excluded. Some apps draw their own controls or expose only web content. When a control is unavailable, the agent stops. It does not use a screenshot, clipboard, simulated keystroke or click by coordinates.
+
+The agent can wait for up to three further observations when a window or control is loading. If several search boxes have distinct labels, a live interactive run can ask you to choose one by number before approval. With `--auto-approve`, duplicate matches stop the task. A write with an uncertain result is never retried.
 
 ## Press a button in another app
 
@@ -81,6 +188,9 @@ Start with the built-in page. These commands exercise the same control selection
 
 ```sh
 "$agent" --fixture brave "Inspect page in Brave"
+"$agent" --fixture brave-blank --trace --auto-approve 'Inspect the page in Brave then type "kbdcmd" into the search box'
+"$agent" --fixture brave-focused --trace --auto-approve 'Open Brave Search and fill its search box with "kbdcmd"'
+"$agent" --fixture brave-incomplete --trace --auto-approve 'Open Brave Search and fill its search box with "kbdcmd"'
 "$agent" --fixture brave --trace 'Type "kbdcmd" into the search box in Brave'
 "$agent" --fixture brave --planner apple --trace 'Type "Łódź" into the "Search docs" search box in Brave'
 "$agent" --fixture brave 'Click "More" button on the page in Brave'
@@ -90,14 +200,37 @@ Start with the built-in page. These commands exercise the same control selection
 
 The last simulation switches tabs after approval. Even though the new tab has the same URL, the result must be `stale_element` and the search box must stay empty.
 
-For a **live search**, run `make agent-install` once, then check `~/bin/kbdcmd-agent --doctor` in your terminal. Select an HTTPS page with an empty search box in Brave and return to the terminal. The first command is read-only.
+For a **live search**, run `make agent-install` once, then check `~/bin/kbdcmd-agent --doctor` in your terminal. Choose one of these commands. The first uses the active HTTPS tab. If Brave is closed, has no windows or shows a recognized blank or new tab, it opens `https://search.brave.com/` first. The second explicitly opens Brave Search even when another site is active.
 
 ```sh
-~/bin/kbdcmd-agent 'Inspect page in Brave'
-~/bin/kbdcmd-agent 'Type "kbdcmd" into the search box in Brave'
+~/bin/kbdcmd-agent --planner apple --trace --auto-approve \
+  'Inspect the page in Brave then type "kbdcmd" into the search box'
+~/bin/kbdcmd-agent --trace 'Open Brave Search and fill its search box with "kbdcmd" without pressing Enter'
 ```
 
-Check the site, field name and exact text before typing `yes`. The agent rechecks the original window, document, URL and field. It sets the value once and reads it back. **It leaves the query in the box without pressing Enter.** A website can still send the text to its servers for suggestions. Use non-sensitive test text and remember that shell history can contain the command.
+Without `--auto-approve`, opening the site and entering the text require separate approvals. The navigation uses the homepage URL alone. The agent rechecks the window, document, URL and field, sets the value once and reads it back. **It leaves the query in the box without pressing Enter.** A website can still send the text to its servers for suggestions. Use non-sensitive test text and remember that shell history can contain the command.
+
+`Inspect page in Brave` alone stays read-only. When followed immediately by search input, inspection focuses on search fields so unrelated links do not exhaust the overview limit. A named box, a dialog, an unreadable page, or a site without a matching field never triggers navigation to a different site. Navigation and inspection both retain the document handle alongside its address. If another tab takes its place before input, even at the same address, the agent stops.
+
+### Diagnose a page that opened but stayed empty
+
+Run `~/bin/kbdcmd-agent --planner rules --trace 'Inspect page in Brave'` with the page selected. This reads controls without reopening the site. The trace events below leave out the address, labels and search text.
+
+If `navigation focused_document` succeeded, the agent already verified the destination. Check the last `page` event to see how it looked for the field. With Brave Search still selected and the box empty, you can test just that step with `~/bin/kbdcmd-agent --planner rules --trace 'Type "kbdcmd" into the search box in Brave'`. Confirm the target at the prompt. A successful run ends with `Verified the text in the page search box. Enter was not pressed.`
+
+| Trace after `[agent]` | What the agent observed |
+| --- | --- |
+| `navigation document_address` | A single outer web area reported the requested address. |
+| `navigation focused_document` | The window scan was incomplete or missed the page. The focused control led back through the active document to the same window, and the document reported the requested address. |
+| `navigation window_address` | One document was present in a complete scan. Only the window exposed the address. |
+| `browser_background` or `window_unavailable` | Brave did not come forward or expose a regular window. Check for a dialog. |
+| `document_missing`, `window_incomplete` or `window_unconfirmed` | The agent could not establish which document belonged to the selected window. |
+| `address_missing` or `different_address` | The agent could not verify the destination. A window address cannot override a redirect. |
+| `page search_field_missing` | Brave Search was identified but its search field had not appeared. |
+| `page field_scan_incomplete` | The first scan and the browser’s field query could not establish a complete result. The agent can retry this read while the homepage loads. |
+| `page native_field_query` | The browser supplied the fields directly. The agent still checks the approved field before writing and verifies its value afterward. |
+
+When a search field scan is incomplete, the agent can ask [Chromium for the page’s controls](https://github.com/chromium/chromium/blob/main/ui/accessibility/platform/browser_accessibility_cocoa.mm#L2417-L2429) directly. It accepts up to 64 results and checks that every search field found by the original scan appears in that set. A changed document, conflicting results or ambiguous fields stop input. Focus alone cannot select a field. While the Brave Search homepage loads, the agent can retry the initial read up to four times within a one-second window. It never replays navigation, a click or a write to resolve an uncertain result.
 
 | Goal | Request |
 | --- | --- |
@@ -110,7 +243,7 @@ Check the site, field name and exact text before typing `yes`. The agent recheck
 
 Use the labels from the selected site. The overview lists up to 32 controls. An exact lookup checks the full scan before limiting the results. Only the outer page of one regular Brave window is supported. Nested frames, secure fields and the browser address bar are excluded. Search needs one empty, writable field with search semantics or a recognisable English or Polish search label. A site with custom controls or an incomplete Accessibility tree may be unavailable.
 
-Each click requires a separate request and approval. The agent checks for a change to the button or verifies the exact HTTPS link destination, including path, query and fragment. If the site redirects or the result is uncertain, check Brave before trying again. The agent never repeats the press.
+Each click requires a separate goal and asks for approval by default. The agent checks for a change to the button or verifies the exact HTTPS link destination, including path, query and fragment. If the site redirects or the result is uncertain, check Brave before trying again. The agent never automatically retries a press.
 
 The adapter reads the [Chromium Accessibility tree](https://github.com/chromium/chromium/blob/main/content/app_shim_remote_cocoa/render_widget_host_view_cocoa.mm#L2480-L2494) and uses the [field value setter](https://github.com/chromium/chromium/blob/main/ui/accessibility/platform/ax_platform_node_cocoa.mm#L2784-L2803). It requires no browser extension, remote debugging, JavaScript injection, clipboard access or Screen Recording.
 
@@ -119,11 +252,15 @@ The adapter reads the [Chromium Accessibility tree](https://github.com/chromium/
 | What changed | Run |
 | --- | --- |
 | [Planner prompt](prompts/planner.txt) | `"$agent" --planner apple --trace --dry-run "Bring Notes to the front for me"` |
+| [Task planning prompt](prompts/task-plan.txt) | `"$agent" --planner apple --scenarios AgentDevelopment/scenarios/planning.json` |
+| [Intent prompt](prompts/intent.txt) | `"$agent" --planner apple --scenarios AgentDevelopment/scenarios/variations.json` |
+| [Control selection prompt](prompts/controls.txt) | `"$agent" --planner apple --scenarios AgentDevelopment/scenarios/universal.json` |
 | [Brave page prompt](prompts/page.txt) | `"$agent" --planner apple --fixture brave --trace 'Type "test" into the search box in Brave'` |
 | [Next-step prompt](prompts/next-step.txt) | `"$agent" --planner apple --fixture textedit-button --trace "Show Find in TextEdit"` |
 | [Fixtures](fixtures) or [scenarios](scenarios/tasks.json) | `"$agent" --scenarios AgentDevelopment/scenarios/tasks.json` |
 | [AgentKit](../Sources/AgentKit) planning, policy or verification | `make agent-check` to compile, `make agent-test` to run the [Swift tests](../Tests/AgentTests) |
 | [AgentMac](../Sources/AgentMac) or [AgentCLI](../Sources/AgentCLI) | `make agent` to refresh the executable or `make agent-smoke` to build and run the rules suite |
+| All five suites with Apple Intelligence | `make agent-smoke-apple` to exercise the local model on simulated apps. Allow several minutes. |
 | Signed install for live testing | `make agent-install` to refresh the binary and data snapshot |
 
 Run `make agent` after any Swift change before testing the CLI directly. SwiftPM builds Core and its audio dependency on the first agent build, then reuses unchanged objects. AgentKit and its tests have no dependency on Core, AppKit or Foundation Models. The existing `kbdcmd` and `kbdcmd-app` targets have no agent dependency.
@@ -133,28 +270,34 @@ Run `make agent` after any Swift change before testing the CLI directly. SwiftPM
 ```sh
 "$agent" --scenarios AgentDevelopment/scenarios/tasks.json --planner rules --json
 "$agent" --scenarios AgentDevelopment/scenarios/tasks.json --planner apple --json
+"$agent" --planner apple --scenarios AgentDevelopment/scenarios/language.json
+"$agent" --planner apple --scenarios AgentDevelopment/scenarios/variations.json
 "$agent" --planner apple --prompt AgentDevelopment/prompts/planner.txt --trace --dry-run "Open Safari"
 ```
 
-- **Auto** uses rules for exact commands. For other wording it can ask the local Apple model to classify a request and select steps. A free-form interpretation requires interactive review before a live action.
+- **Auto** uses rules for exact commands and sequences. For other wording it can ask the local Apple model to propose a plan or classify a single goal. The [approval rules](#choose-when-to-confirm) are independent of planner selection.
 - **Rules** runs without a language model. This is the default for scenario files.
 - **Apple** uses Foundation Models on supported macOS 26+ systems with Apple Intelligence ready. It tests classification even on recognized commands and chooses steps for interactive goals. Invalid or incomplete input can stop before inference. A conflicting proposal cannot override a recognized command. There is no cloud fallback.
 
 Swift fixes the goal and target before inspecting the UI. For exact controls, button presses and menu lookups, Swift keeps the literal label out of the classification request. Native third-party targets are represented to the model as a generic app. Explicit Brave website commands use a separate set of actions. The model sees the type of website request without the actual URL, control name or search text. Other requests can include their supplied text in the local classification pass. `--prompt` replaces the classification prompt only. Use English commands and the labels shown by the app.
 
-Each decision gets the goal, app, observed facts, available actions and up to six completed steps. The model sees facts such as `findHidden` and `findButton`. It never gets UI labels, field values, document contents or live Accessibility handles. The runtime validates each choice, rechecks the target and verifies the result. A premature `finish` fails. Only an explicit `Click` or `Press` request can authorize a generic button press. The model cannot select another app or button.
+Each decision gets the goal, app, observed facts, available actions and up to six recent steps. The model sees facts such as `findHidden` and `findButton`. Native controls also carry completed goal types, the current constraint and short references such as `r5e1`. Each reference is valid only for that observation. The model can request a menu inspection, select one offered action or stop. A stale reference fails before a press. It never gets raw Accessibility handles or text from a window.
 
-The loop handles app activation, control lookup, TextEdit Find, Finder sidebar visibility, Brave page interactions and creating content in Notes or TextEdit. An approved write keeps creation, insertion of the exact text and readback together. List, Inspect, menu lookup and HTTPS navigation use dedicated tools. A dry run ends before inspecting the UI.
+The runtime checks the original app, window and control again after approval. It verifies the result before continuing. For example, a menu press that reveals a search box leads to a fresh observation and separate review of the proposed text. A switch already in the requested state is verified without a press. The model cannot declare success or select an unrelated app or button. A dry run ends before inspecting the UI.
 
 ## Extend the simulations
 
 Copy a JSON fixture into `fixtures/`. Use `--fixture NAME` for a built-in fixture or `--fixture path/to/file.json` for a local file. A missing or malformed fixture fails without falling through to live execution.
 
-Each scenario gets a fresh simulated app. Scenario files resolve fixtures from the sibling `fixtures/` directory. The runner compares the status and any supplied `route`, `decisions`, `partial`, `items`, exact `note` or exact `document`. A TextEdit fixture can include an array of existing `documents`. Use `active`, `controls`, `findVisible`, `dialog`, `menus` and `disabledMenus` to vary the UI. Simulated approvals default to yes. Set `"approve": false` to test refusal.
+Each scenario gets a fresh workspace. Set `"fixture": "finder,textedit"` to share the foreground state of two simulated apps. Use distinct apps with at most one initially active. Scenario files resolve names from the sibling `fixtures/` directory. The runner compares the status and any supplied `route`, `steps` (ordered goal routes, including a failed attempt), `decisions`, `partial`, `items`, exact `note` or exact `document`. A TextEdit fixture can include an array of existing `documents`. Use `active`, `controls`, `findVisible`, `dialog`, `menus` and `disabledMenus` to vary the UI. Simulated approvals default to yes. Set `"approve": false` to test refusal.
 
 For a third-party fixture supply `app` and `bundleIdentifier`. Use `afterPress` to specify the controls visible after the press. The scenario's `presses` array names the expected buttons in order and defaults to no presses. See [the player fixture](fixtures/player.json).
 
-For [Brave](fixtures/brave.json), `controls` describes the browser toolbar and `page.controls` describes the website. Use `afterPage` on a specific control or on the fixture to describe the result of a click. A scenario can assert the exact `searchText` or ordered `pageClicks`. Omitted expectations require no search input or website clicks.
+For native fields, set `value` and `writable`. A simulated `searchField` supports confirmation by default. Set `"confirmable": false` to disable it. An optional `searchButton` gives the zero-based index of a directly associated button. Set `"fault": "confirmationUncertain"` to simulate losing the reply to a submission. In a scenario, `type_search` counts a field write and `submit_search` counts a confirmation.
+
+Switches, radio buttons and rows have a Boolean `selected` state. Dropdowns use `options`, and a vertical scrollbar has a normalized `position` from 0 to 1. See [Harbor Desk](fixtures/harbor.json). Use `windowReadyAfter`, `controlsReadyAfter` or `incompleteScans` to delay discovery. The scenario's `controls` array checks the exact sequence of native actions, including a search reveal or picker press. Omitting it asserts no native control changes. [Native scenarios](scenarios/universal.json) work with either planner. [Language](scenarios/language.json) and [variations](scenarios/variations.json) exercise on-device interpretation.
+
+For [Brave](fixtures/brave.json), `controls` describes the browser toolbar and `page.controls` describes the website. Use `afterPage` on a specific control or on the fixture to describe the result of a click. Explicit navigation needs an observable `page` or `afterPage` at the destination. The [focused page fixture](fixtures/brave-focused.json) hides the document from the window scan while keeping it reachable through focus. The [incomplete page fixture](fixtures/brave-incomplete.json) also marks the control scan as truncated. Its `pageAccess.fieldQuery` lists the zero-based control indices returned by the direct query. A scenario can assert the exact `searchText` or ordered `pageClicks`. Omitted expectations require no search input or website clicks.
 
 ```json
 [
@@ -163,7 +306,7 @@ For [Brave](fixtures/brave.json), `controls` describes the browser toolbar and `
 ]
 ```
 
-`--json` keeps machine-readable output on stdout. `--trace` goes to stderr and shows observations, available actions, selections and verification without UI labels or request text. Scenario results include the ID, pass flag, failed checks, status, partial flag, calls and elapsed milliseconds. Compare `suggestion` (model classification) with `route` (accepted command) and `decisions` (accepted choices, including steps that may later be declined or fail verification). A passing negative case means the agent refused or stopped as expected. Exit codes are 0 for success or a passing suite, 1 for a failed task or suite and 130 for cancellation. Argument errors use Swift Argument Parser's usage exit code.
+`--json` keeps machine-readable output on stdout. `--trace` goes to stderr and shows goal numbers, observations, available actions, selections and verification without UI labels or request text. Interactive approval prompts also use stderr and include the exact content. Scenario results include the ID, pass flag, failed checks, status, partial flag, calls and elapsed milliseconds. Compare `suggestion` (model classification or inferred plan) or `suggestions` (classifications for explicit clauses) with `route` (accepted command) and `decisions` (accepted choices, including steps that may later be declined or fail verification). A passing negative case means the agent refused or stopped as expected. Exit codes are 0 for success or a passing suite, 1 for a failed task or suite and 130 for cancellation. Argument errors use Swift Argument Parser's usage exit code.
 
 ## Test real apps
 
@@ -191,19 +334,32 @@ For a live TextEdit test, check the text in the terminal prompt before typing `y
 | `Create a note titled "Test" with body "Milk and eggs"` | Select an empty disposable folder directly under **On My Mac** in Notes. Show the sidebar and use List view. Review the folder and exact text before approving. The agent checks for one new row and an empty writable editor, then reads the text back. |
 | `Open https://www.apple.com/ in Safari` | Review the full HTTPS URL before approving. This contacts the site. The agent checks the observed address and cannot verify a different destination after a redirect. |
 
-An app must expose the required native controls. Missing controls, unverified local folders, ambiguous targets and changed windows stop the task. Approval requires typing `yes` in an interactive terminal. Opening Notes to inspect its folder and creating a note require separate decisions if Notes is closed. Review the app before retrying any partial result, including after Ctrl-C. A write that timed out may still have taken effect.
+An app must expose the required native controls. Missing controls, unverified local folders, ambiguous targets and changed windows stop the task. In the default interactive mode, type `yes` to approve each prompt. Opening Notes to inspect its folder and creating a note require separate decisions if Notes is closed. Review the app before retrying any partial result, including after Ctrl-C. A write that timed out may still have taken effect.
 
 Each request has a 25-call budget, a 120-second deadline and a 10-second budget per native step. Cancellation is cooperative around native calls. The agent never repeats a write after an uncertain result. Arbitrary scripts, clicks by coordinates, sending messages, deleting data and changing settings are outside this command set. Use disposable content because command arguments may appear in shell history and previews contain the requested text.
 
 ## Local measurements
 
-14 December 2026 on an M1 Pro with 32 GB RAM, macOS 27.2.1 and Swift 6.4.2. Signed development build on `feature/agent` starting from `24ab1b0`. Run the two scenario commands above with `/usr/bin/time -l` to repeat the measurements.
+Measured on 15 December 2026 on an M1 Pro with 32 GB RAM, macOS 27.2.1 and Swift 6.4.2. The signed development CLI ran outside the checkout with simulated apps. The Apple planner used the real on-device model. Run `make agent-smoke` and `make agent-smoke-apple` to repeat the scenarios.
 
-| Planner | Expected outcomes | Model calls | Median per task | p95 | Peak CLI RSS |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Rules | 60/60 | 0 | <1 ms | <1 ms | 16.0 MiB |
-| Apple on device | 60/60 | 115 | 1,760 ms | 3,457 ms | 25.8 MiB |
+| Planner | Suite | Expected outcomes | Median per task | p95 |
+| --- | --- | ---: | ---: | ---: |
+| Rules | Existing tasks | 79/79 | <1 ms | 2 ms |
+| Rules | Native controls | 31/31 | <1 ms | 2 ms |
+| Apple | Existing tasks | 79/79 | 2.07 s | 5.02 s |
+| Apple | Native controls | 31/31 | 2.79 s | 4.99 s |
+| Apple | Inferred plans | 6/6 | 2.99 s | 5.57 s |
+| Apple | Rephrased requests | 12/12 | 2.97 s | 5.07 s |
+| Apple | More wording and context variations | 34/34 | 2.89 s | 5.63 s |
 
-Each run completed 37 simulated tasks and stopped as expected on 23 others, including six flagged as potentially partial. Both planners chose the same steps. Apple Intelligence made 57 classifications and 58 next-step decisions. Three invalid requests stopped before inference. The runtime counted 224 calls with rules and 282 with Apple, at most 11 and 15 per request respectively. The call budget includes next-step decisions and excludes initial classification. The timings cover planning and simulation. The memory figures cover the CLI process only. The runner does not collect token counts.
+The table measures planning and simulation within a running process. The p95 is the nearest-rank 95th percentile. Other builds and tests ran during the benchmark. Rules completed 75 tasks and stopped as expected on 35. Apple completed 120 and stopped as expected on 42.
 
-The 85 isolated agent tests and 346 Core tests passed. Interrupting the installed Apple planner during a simulated Brave search stopped it before text entry. The signed CLI passed the simulations from outside the checkout. Live Brave requests stopped with `permission_denied` before any action because the test process lacked Accessibility access. **Live page interaction, native inspection, menu and button actions, TextEdit and Notes editing, Safari navigation and disconnected inference still need verification.**
+The [Notes search case](scenarios/universal.json) took 4.99 s with the Apple planner. With the default planner, 30 fresh launches of the installed CLI handled the same simulated request without invoking the model. Median time including process startup was **19.8 ms** and p95 was **22.3 ms**. Each run submitted the query exactly once. Another 30 launches across three fill-only layouts took 20.0 ms median and 25.1 ms p95.
+
+Before the native controls work, the installed CLI handled 5 of the [12 rephrased requests](scenarios/language.json) with Apple on this Mac. The updated agent handled all 12. These examples were used during development and measure regression coverage. They do not predict success on arbitrary prompts.
+
+All 162 isolated agent tests and 346 Core tests passed. The release executable also passed the 110 rules scenarios. A separate local check connected the agent to an offscreen AppKit `NSSearchField` through a simulated Accessibility interface. The search target received one action for each explicit search and none for fill-only requests.
+
+**Live Notes search, confirmed 15 December 2026.** In a manual Terminal test with the default planner and `--auto-approve --trace`, the tester ran `Open Notes and put "quarterly report" in the search box, and search`. Notes displayed search results or a no-matches message. Either outcome confirms the search ran.
+
+**Earlier live Brave Search check, confirmed 15 December 2026.** In a manual Terminal test with `--planner rules --auto-approve --trace`, an earlier build opened Brave Search and filled its search box with `kbdcmd` without submitting the query.

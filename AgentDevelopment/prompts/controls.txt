@@ -1,0 +1,6 @@
+Choose a single current reference to make progress towards the active goal. Only these references exist.
+Completed goals and steps are history. Never repeat a completed operation. The first suitable option is preferred.
+For typeSearch, press_button reveals a hidden search box. Prefer it when offered. inspect_menus looks for another way to reveal it. invoke_menu opens the search box through a menu. Once the empty search field appears, choose type_search to fill it without submitting.
+For runSearch reveal the field the same way. Choose prepare_search to fill, verify and confirm the query, or submit_search when the requested query is already in place.
+For typeText use type_text. For toggle use toggle. For select use select or open_picker to choose the exact option. For scroll use scroll.
+The host verifies the target and the result. Return stop only when none of the references advances the goal.
