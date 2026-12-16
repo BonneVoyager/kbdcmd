@@ -86,13 +86,15 @@ enum Development {
     return prompt
   }
 
-  @MainActor static func fixture(_ name: String, directory: URL? = nil) throws -> FixtureWorkspace {
+  @MainActor static func fixture(_ name: String, directory: URL? = nil, spoken: Bool = false) throws -> FixtureWorkspace {
     let names = name.components(separatedBy: ",")
     guard names.count <= Planner.maximumGoals else { throw Planner.invalidGoalCount }
-    return try FixtureWorkspace(names.map { try loadApp($0, directory: directory) })
+    return try FixtureWorkspace(names.enumerated().map { index, name in
+      try loadApp(name, directory: directory, initiallyActive: spoken ? index == 0 : nil)
+    })
   }
 
-  @MainActor private static func loadApp(_ name: String, directory: URL?) throws -> FixtureComputer {
+  @MainActor private static func loadApp(_ name: String, directory: URL?, initiallyActive: Bool?) throws -> FixtureComputer {
     let file: URL
     if directory == nil && (name.contains("/") || name.hasSuffix(".json")) {
       file = URL(fileURLWithPath: name)
@@ -105,7 +107,7 @@ enum Development {
       }
       file = root.appendingPathComponent("fixtures/\(name).json")
     }
-    return try FixtureComputer(data: read(file, limit: 262_144))
+    return try FixtureComputer(data: read(file, limit: 262_144), initiallyActive: initiallyActive)
   }
 
   struct Scenario: Decodable {
@@ -113,6 +115,12 @@ enum Development {
     let fixture: String
     let task: String
     let expected: Status
+    let spoken: Bool?
+    let contains: String?
+    let windows: [String]?
+    let folder: String?
+    let website: String?
+    let fieldText: String?
     let route: Route?
     let steps: [Route]?
     let approve: Bool?
@@ -123,6 +131,7 @@ enum Development {
     let controls: [UIAction]?
     let pageClicks: [String]?
     let items: [String]?
+    let stepItems: [[String]]?
     let partial: Bool?
     let decisions: [UIAction]?
   }
@@ -158,13 +167,16 @@ extension Runner {
     var results: [Result] = []
     for scenario in scenarios {
       if Task.isCancelled { return 130 }
-      let fixture = try Development.fixture(scenario.fixture, directory: directory)
+      let spoken = scenario.spoken == true
+      let fixture = try Development.fixture(scenario.fixture, directory: directory, spoken: spoken)
       let existingDocuments = fixture.documents
       let start = ContinuousClock.now
       var suggestions: [Route] = []
       let outcome = await runTask(scenario.task, model: model, fixture: fixture,
-                                  approveSimulation: scenario.approve ?? true) { suggestions.append($0) }
-      if outcome.status == .cancelled { return 130 }
+                                  simulatedSpeech: spoken, approveSimulation: scenario.approve ?? true) { suggestions.append($0) }
+      // A spoken retraction is an outcome of the scenario, not an
+      // interrupt of the runner. Keep checking for unexpected actions.
+      if Task.isCancelled { return 130 }
       let duration = start.duration(to: .now).components
       let elapsed = Int(duration.seconds * 1_000 + duration.attoseconds / 1_000_000_000_000_000)
       var failures: [String] = []
@@ -173,6 +185,28 @@ extension Runner {
       let steps = outcome.steps?.compactMap(\.route)
       if let expected = scenario.steps, expected != steps { failures.append("goal order") }
       if let items = scenario.items, items != outcome.items { failures.append("items") }
+      if let rows = scenario.stepItems, rows != outcome.steps?.map(\.items) { failures.append("step items") }
+      if let text = scenario.contains, !([outcome.message] + outcome.items + (outcome.steps?.map(\.message) ?? [])).contains(where: { $0.contains(text) }) {
+        failures.append("result text")
+      }
+      if spoken {
+        var windows: [String] = [], websites: [String] = [], folders: [String] = []
+        for action in fixture.actions {
+          switch action {
+          case .setFullScreen(let app, let flag): windows.append(app.rawValue + (flag ? " full screen" : " exit full screen"))
+          case .setMinimized(let app, let flag): windows.append(app.rawValue + (flag ? " minimize" : " restore"))
+          case .arrangeWindow(let app, let position, _): windows.append(app.rawValue + " " + position.rawValue)
+          case .navigate(let url, _): websites.append(url.absoluteString)
+          case .openFolder(let folder): folders.append(folder.rawValue)
+          default: break
+          }
+        }
+        if windows != (scenario.windows ?? []) { failures.append("window positions") }
+        if websites != (scenario.website.map { [$0] } ?? []) { failures.append("navigation") }
+        if folders != (scenario.folder.map { [$0] } ?? []) { failures.append("folder") }
+        if fixture.enteredFieldText != scenario.fieldText { failures.append("field content") }
+        if scenario.expected != .success && !fixture.actions.isEmpty { failures.append("unexpected action") }
+      }
       if let partial = scenario.partial, partial != outcome.partial { failures.append("partial") }
       if let decisions = scenario.decisions, decisions != outcome.decisions { failures.append("decisions") }
       let presses = fixture.actions.compactMap { action -> String? in

@@ -486,4 +486,25 @@ struct FnStateMachineTests {
     #expect(cancel.effects.contains(.hideOverlay))
     #expect(machine.state == .idle)
   }
+
+  @Test mutating func anotherAgentHoldCanReplaceAPendingReviewButNeverInterruptARunningAction() {
+    _ = send(.agentDown, at: 0)
+    _ = send(.agentUp, at: 1)
+    #expect(machine.state == .processingAgent)
+    let duringWork = send(.agentDown, at: 2)
+    #expect(duringWork.effects.isEmpty && machine.state == .processingAgent)
+    let ordinaryKey = machine.handle(.fnDown, at: 2.1, reviewingAgent: true)
+    #expect(ordinaryKey.effects.isEmpty && machine.state == .processingAgent)
+    let retry = machine.handle(.agentDown, at: 3, reviewingAgent: true)
+    #expect(retry.consumeEvent && retry.effects.first == .startCapture)
+    #expect(machine.state == .agentRecording(downAt: 3))
+    #expect(machine.delivery(for: "Previous prompt", mode: .type, replacements: .empty) == nil)
+    let release = send(.agentUp, at: 4)
+    #expect(release.effects.contains(.finishAgentPrompt))
+    #expect(machine.delivery(for: "Corrected prompt", mode: .type, replacements: .empty) == .agent("Corrected prompt"))
+    let unavailable = machine.handle(.agentDown, at: 5, modelAvailable: false, reviewingAgent: true)
+    #expect(unavailable.effects.contains(.discardCapture))
+    #expect(unavailable.effects.contains(.showModelUnavailable))
+    #expect(machine.state == .idle)
+  }
 }

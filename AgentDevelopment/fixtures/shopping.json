@@ -1,0 +1,13 @@
+{
+  "app": "TextEdit",
+  "active": true,
+  "controls": [
+    {
+      "role": "editor",
+      "focused": true,
+      "enabled": true,
+      "writable": true,
+      "selection": "Milk\nBread\nMilk\nTea"
+    }
+  ]
+}

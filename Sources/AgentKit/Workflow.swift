@@ -7,9 +7,9 @@ extension Planner {
 
   /// Resolve the entire request before the runtime can observe or activate an app.
   static func compose(_ request: String, model: (any ModelProvider)?, forceModel: Bool, dictated: Bool,
-                      additionalApps: [AgentApp], onSuggestion: (Route) -> Void) async throws -> Plan {
+                      foreground: AgentApp?, additionalApps: [AgentApp], onSuggestion: (Route) -> Void) async throws -> Plan {
     var clauses = try instructions(in: request).flatMap {
-      try expandLaunchList($0, apps: additionalApps)
+      try expandLaunchList($0, apps: additionalApps, spoken: dictated)
     }
     guard clauses.count <= maximumGoals else { throw invalidGoalCount }
     if clauses.count == 1, let ordered = temporalGoals(request),
@@ -17,16 +17,30 @@ extension Planner {
       clauses = ordered
     }
     if clauses.count == 1, let goal = clauses.first {
-      let goal = dictated ? spokenGoal(goal) : goal
+      let goal = dictated ? try spokenGoal(goal, apps: additionalApps) : goal
       if ResultDestination.parse(goal) != nil { throw missingSource }
       return try await single(goal, model: model, forceModel: forceModel, additionalApps: additionalApps,
-                              onSuggestion: onSuggestion, allowInference: true)
+                              onSuggestion: onSuggestion, allowInference: true, dictated: dictated, foreground: foreground)
     }
     var steps: [Command] = []
     var inferred = false
+    var boundForeground: AgentApp?
     var pending = clauses[...]
     while let raw = pending.popFirst() {
-      let clause = dictated ? spokenGoal(raw) : goalText(raw)
+      let clause = dictated ? try spokenGoal(raw, apps: additionalApps) : goalText(raw)
+      if dictated, let other = clause.fields(#"(?:put|place|move) (?:it|its window) (?:next to|beside) (.+)"#)?.first,
+         case .open(let left) = steps.last,
+         let right = try AgentApp.resolve(other, additionalApps: additionalApps) {
+        steps.append(.sideBySide(left: left, right: right))
+        continue
+      }
+      if clause.matches(#"(?:put|place|arrange|tile) (?:them|both windows|the two windows) side[ -]by[ -]side"#) {
+        guard steps.count == 2, case .open(let left) = steps[0], case .open(let right) = steps[1] else {
+          throw AgentError(.ambiguousTarget, "Name exactly two apps to open side by side.")
+        }
+        steps.append(.sideBySide(left: left, right: right))
+        continue
+      }
       if clause.matches(#"(?:please )?read (?:it|that field|the same field)(?: back)?"#) {
         guard let last = steps.last, last.route == .typeText, let app = last.targetApp else {
           throw AgentError(.ambiguousTarget, "Name the field or refer to the field just filled.")
@@ -64,20 +78,34 @@ extension Planner {
       let request = try contextualRequest(clause, after: steps.last, dictated: dictated)
       let plan = try await single(request, model: model, forceModel: forceModel,
                                   additionalApps: additionalApps, onSuggestion: onSuggestion,
-                                  previousApp: steps.last?.targetApp, submitSearch: submit)
+                                  previousApp: steps.last?.targetApp, submitSearch: submit,
+                                  dictated: dictated, foreground: steps.isEmpty ? foreground : nil)
+      if steps.isEmpty { boundForeground = plan.foreground }
       inferred = inferred || plan.isInferred
       steps.append(contentsOf: plan.command.steps)
     }
     let workflow = steps.count == 1 ? steps[0] : Command.workflow(steps)
     try workflow.validate()
-    return Plan(command: workflow, isInferred: inferred)
+    return Plan(command: workflow, isInferred: inferred, foreground: boundForeground)
   }
 
   /// One verb can govern several installed apps. Give an exact command
   /// (including an app with “and” in its name) precedence over a list.
-  private static func expandLaunchList(_ clause: String, apps: [AgentApp]) throws -> [String] {
+  private static func expandLaunchList(_ clause: String, apps: [AgentApp], spoken: Bool) throws -> [String] {
     guard let list = clause.fields(#"(?:please )?(?:open|launch|activate) (.+ and .+?)[.!?]?"#)?.first,
-          try parse(clause, additionalApps: apps) == nil else { return [clause] }
+          try parse(clause, additionalApps: apps, spoken: spoken) == nil else { return [clause] }
+    if list.matches(#".+ (?:side[ -]by[ -]side|next to each other|right(?: half| side)?)"#),
+       case .sideBySide(let left, let right) = try windowCommand("Put " + list, apps: apps) {
+      return ["Open " + left.identifier, "Open " + right.identifier, "Put them side by side"]
+    }
+    if spoken && list.contains(",") {
+      // Only expand a dictated comma list if every item resolves to an
+      // app. Never split the text of a field, document or search.
+      let names = list.replacingOccurrences(of: #"(?i),\s*(?:and )?|\s+and\s+"#, with: "\n",
+                                            options: .regularExpression).components(separatedBy: "\n")
+      let targets = try names.compactMap { try AgentApp.resolve($0, additionalApps: apps) }
+      if targets.count == names.count { return targets.map { "Open " + $0.identifier } }
+    }
     var launches: [String] = []
     var rest = list
     while true {
@@ -98,11 +126,52 @@ extension Planner {
 
   // Speech does not normally quote a search phrase. Bind only the query
   // after splitting goals. Normal app resolution and submission checks apply.
-  private static func spokenGoal(_ clause: String) -> String {
-    let text = goalText(clause)
+  private static func spokenGoal(_ clause: String, apps: [AgentApp]) throws -> String {
+    var text = goalText(clause)
+    if let choice = text.fields(#"(?:open|launch|go to|switch to) (.+)"#)?.first,
+       text.mentions("app") || text.matches("go to .+") {
+      let name = choice.fields(#"(?:the )?(.+) app"#)?.first ?? choice
+      if let app = try AgentApp.resolve(choice, additionalApps: apps) ?? AgentApp.resolve(name, additionalApps: apps) {
+        return "Open " + app.identifier
+      }
+    }
+    if let body = text.fields(#"((?:open|launch|activate) text ?edit and write) down (.+)"#) {
+      return body[0] + " " + body[1]
+    }
+    let document = #"(?:a )?(?:new|fresh|blank|unsaved) (?:text ?edit (?:document|window)|document in text ?edit)"#
+    if let body = text.fields(#"(?:write|jot down|type|put) (?:the (?:words|text) )?(.+) (?:in|into) "# + document)?.first
+        ?? clause.fields(#"(?:start|create|make|prepare) \#(document) (?:containing|saying|with the text|with the words|that says) (.+)"#)?.first {
+      guard !body.matches(#"(?:(?:the|my|this|your) )?(?:clipboard|selection|selected text|highlighted text|clipboard contents)[.!?]?"#),
+            !(body.mentions("field") && NativeGoal.isSensitive(body))
+      else { throw AgentError(.unsupported, "Say the words to write in the new TextEdit document.") }
+      return "Open TextEdit and write " + body
+    }
+    if text.matches(#"(?:open|launch) .+ (?:and|then) (?:click|press) [^"“”]+[.!?]"#) { text.removeLast() }
     let search = withoutSubmitQualifier(text)
-    guard let parts = search.fields(#"((?:please )?search(?: [^"“”]+?)? for) ([^"“”]+)"#) else { return text }
+    // Detect unresolved conditions before binding unquoted speech to the
+    // query. Otherwise the condition itself can become submitted text.
+    try validateSpokenSearch(search)
+    if let phrase = search.fields(#"(?:find|look for|look up|search for) [^"“”]+ and ([^"“”]+)"#)?.first,
+       let app = try AgentApp.resolve(phrase, additionalApps: apps) {
+      // Speech recognition sometimes hears “in Notes” as “and notes”.
+      // Neither guess the destination nor submit its name with the query.
+      throw AgentError(.ambiguousTarget, "Did you mean to search \(app.rawValue)? Say “Search \(app.rawValue) for” followed by the words to find.")
+    }
     let suffix = text.dropFirst(search.count)
+    if let parts = search.fields(#"(?:search for|look up|find) (.+) on (\#(webProvider))"#) {
+      return "Search " + parts[1] + " for " + parts[0] + suffix
+    }
+    if let value = search.fields(#"(?:find|show|search(?: for)?) (?:the |my |these )?notes? (?:about|mentioning|containing|on|for) (.+)"#)?.first {
+      return "Search Notes for " + value + suffix
+    }
+    if let parts = search.fields(#"look in (.+?) for (.+)"#), let app = try AgentApp.resolve(parts[0], additionalApps: apps) {
+      return "Search " + app.identifier + " for " + parts[1] + suffix
+    }
+    if search.matches(#"(?:please )?search \#(webEngine) for .+"#) { return text }
+    if let value = search.fields(#"search (?:this|the current) app for (.+)"#)?.first {
+      return "Search for " + value + suffix
+    }
+    guard let parts = search.fields(#"((?:please )?search(?: [^"“”]+?)? for) ([^"“”]+)"#) else { return text }
     if parts[0].matches(#"(?:please )?search for"#),
        let scoped = parts[1].fields(#"(.+?) ((?:in|on) .+)"#) {
       return "\(parts[0]) \"\(scoped[0])\" \(scoped[1])\(suffix)"
@@ -162,7 +231,7 @@ extension Planner {
     // splitting goals, with an explicit box and an already resolved app.
     let query = dictated ? #"(?:["“]([^"“”]+)["”]|([^"“”]+))"# : #"["“]([^"“”]+)["”]"#
     if let value = search.fields(#"(?:please )?(?:type|enter|put) \#(query) (?:in|into) (?:its|the|a) search (?:box|field|bar)"#)?.first
-      ?? search.fields(#"(?:please )?fill (?:its|the) search (?:box|field|bar) with \#(query)"#)?.first {
+      ?? search.fields(#"(?:please )?fill (?:its?|the) search (?:box|field|bar) with \#(query)"#)?.first {
       return "Type \"\(value)\" into the search box in \(app.isBrave ? "Brave" : app.identifier)"
     }
     if clause.matches(#"inspect (?:it|the app|its controls)"#) { return "Inspect " + app.identifier }
@@ -185,6 +254,8 @@ extension Planner {
       return clause + " in TextEdit"
     }
     if app == .finder {
+      if dictated, let filter = clause.fields(#"((?:list|show(?: me)?) (?:the )?[a-z]+(?: files)?)"#)?.first,
+         finderCommand(filter + " here", relative: true) != nil { return filter + " here" }
       if clause.matches(#"(?:list|show) (?:its|the|the current folder's) (?:contents|files|items)"#) {
         return "List Finder folder"
       }
@@ -210,7 +281,7 @@ extension Planner {
 
   /// A separator inside a quoted label, a literal or a URL belongs to that argument.
   private static func instructions(in request: String) throws -> [String] {
-    let verbs = "open|launch|activate|bring|focus|switch|inspect|show|hide|locate|look|list|click|press|follow|type|fill|read|write|enter|put|copy|create|make|visit|turn|set|select|choose|scroll|enable|disable|place|pick|start|begin|reveal|invoke|search|run the search|submit the search"
+    let verbs = "move|snap|tile|arrange|center|centre|maximize|maximise|open|launch|activate|bring|focus|switch|inspect|show|hide|locate|look|list|click|press|follow|type|fill|read|write|enter|put|copy|create|make|visit|turn|set|select|choose|scroll|enable|disable|place|pick|start|begin|reveal|invoke|search|run the search|submit the search"
     let tokens = try NSRegularExpression(pattern:
       #"(?i)https?://\S+|(?<!\S)\#(bareResource)|"[^"]*"|“[^”]*”|["“”]|,?\s+(?:and\s+)?then\b,?\s*|;\s*|(?:,\s+(?:and\s+)?|\s+and\s+)(?=(?:\#(verbs))\b)"#)
     var start = request.startIndex
@@ -274,7 +345,7 @@ public enum ResultDestination: Equatable, Sendable {
   }
 
   static func parse(_ clause: String) -> Self? {
-    let reference = #"(?:them|it|(?:(?:the|these|those|its|the previous) )?(?:results?|items|list|names|output))"#
+    let reference = #"(?:them|it|their (?:names|file names)|(?:(?:the|these|those|its|the previous) )?(?:results?|items|list|names|output))"#
     let copy = #"(?:put|write|copy|place) "# + reference + #" (?:in|into|to) "#
     let note = #"(?:a )?(?:new )?(?:local )?note (?:titled|called|named) ["“]([^"“”]+)["”]"#
     if clause.matches(copy + #"(?:a )?(?:new )?text ?edit(?: document)?"#)
@@ -292,6 +363,7 @@ public enum ResultDestination: Equatable, Sendable {
 extension Command {
   var returnsItems: Bool {
     switch self {
+    case .queryFolder(let query): !query.countOnly
     case .listApps, .listFolder, .inspectUI, .inspectPage, .locateControl, .findMenu, .listMenus, .native(_, .read): true
     case .native(_, .adaptive(let goal)): goal.prototype.route == .readText
     default: false

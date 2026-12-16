@@ -44,7 +44,7 @@ package enum ButtonTarget {
       "allow|authorize|grant|unlock|password|passkey|sign in|sign out|log in|log out|install|update|execute|run",
       "wyślij|opublikuj|udostępnij|usuń|wymaż|zapisz|kup|zapłać|zatwierdź|zezwól|uruchom",
     ].joined(separator: "|")
-    guard app != .settings, title.range(of: "(?i)\\b(?:\(restricted))\\b", options: .regularExpression) == nil else {
+    guard !app.limitsInteraction, title.range(of: "(?i)\\b(?:\(restricted))\\b", options: .regularExpression) == nil else {
       throw AgentError(.unsupported, "This action needs to be handled directly in the app.")
     }
   }

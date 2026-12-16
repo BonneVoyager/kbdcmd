@@ -1,0 +1,5 @@
+{
+  "app": "Brave Browser",
+  "bundleIdentifier": "com.brave.Browser",
+  "afterPage": { "url": "https://search.brave.com/search?q=train%20tickets", "controls": [] }
+}

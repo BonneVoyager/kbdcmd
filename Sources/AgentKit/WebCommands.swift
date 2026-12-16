@@ -87,7 +87,7 @@ extension Planner {
     }
     let title = #"(?:["“]([^"“”]+)["”]|([^"“”]+?))"#
     let type = #"(?:please )?(?:type|enter|put) "# + title + #" (?:into|in) (?:(?:the|a|its) )?"#
-    let search = #"(?:["“]([^"“”]+)["”] )?search (?:box|field)"#
+    let search = #"(?:["“]([^"“”]+)["”] )?search (?:box|field|bar)"#
     let suffix = #" (?:in|on) (?:"# + page + #" in )?"# + browser + #"(?: without pressing Enter)?"#
     if let fields = request.fields(type + search + suffix) {
       return try .web(brave(), .typeSearch(fields[0], named: fields.count > 1 ? fields[1] : nil))
@@ -95,6 +95,9 @@ extension Planner {
     let scope = #" (?:on|in) (?:"# + page + #" in "# + browser + #"|(?:the )?"# + browser + #" (?:page|tab))"#
     if let fields = request.fields(#"(?:locate|look for|find) "# + title + scope) {
       return try .inspectPage(brave(), matching: fields[0])
+    }
+    if let fields = request.fields(#"(?:click|press|tap) (?:on )?(?:the )?(button|link) (?:called|named) "# + title + scope) {
+      return try .web(brave(), .click(fields[1], role: PageRole(rawValue: fields[0].lowercased())))
     }
     if let fields = request.fields(#"(?:please )?(click|press|follow) (?:on )?(?:the )?"# + title + #"(?: (button|link))?"# + scope) {
       let role = fields.count > 2 ? PageRole(rawValue: fields[2].lowercased()) : nil
@@ -107,5 +110,109 @@ extension Planner {
       throw AgentError(.unsupported, "Use Type “text” into the search box in Brave. Submission is separate.")
     }
     return nil
+  }
+}
+
+/// Each service owns its fixed HTTPS prefix. A query is always encoded as
+/// one parameter and the preview uses that same mapping in reverse.
+private enum SearchSite: String, CaseIterable {
+  case brave = "Brave Search", google = "Google", duck = "DuckDuckGo"
+  case video = "YouTube", code = "GitHub", encyclopedia = "Wikipedia", maps = "Google Maps"
+
+  init(_ spoken: String) {
+    let name = spoken.lowercased().replacingOccurrences(of: " ", with: "")
+    self = Self.allCases.first { $0.rawValue.lowercased().replacingOccurrences(of: " ", with: "") == name } ?? .brave
+  }
+
+  var prefix: String {
+    switch self {
+    case .brave: "https://search.brave.com/search?q="
+    case .google: "https://www.google.com/search?q="
+    case .duck: "https://duckduckgo.com/?q="
+    case .video: "https://www.youtube.com/results?search_query="
+    case .code: "https://github.com/search?q="
+    case .maps: "https://www.google.com/maps/search/?api=1&query="
+    case .encyclopedia: "https://en.wikipedia.org/w/index.php?title=Special%3ASearch&fulltext=1&search="
+    }
+  }
+
+  func address(for query: String) -> URL? {
+    let safe = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
+    guard let encoded = query.addingPercentEncoding(withAllowedCharacters: safe) else { return nil }
+    return URL(string: prefix + encoded)
+  }
+}
+
+extension Planner {
+  static let webProvider = #"(?:the web|the internet|online|google(?: maps)?|brave search|duck ?duck ?go|you ?tube|git ?hub|wikipedia)"#
+  static let webEngine = #"(?:\#(webProvider)|brave(?: browser)?|safari)"#
+
+  /// Only an explicit web/engine request can submit a query. An unqualified
+  /// "search for ..." always belongs to a local app or asks for clarification.
+  static func webNavigation(_ request: String, spoken: Bool, apps: [AgentApp]) throws -> Command? {
+    func browser(_ name: String) throws -> AgentApp {
+      guard name.lowercased().hasPrefix("brave") else { return .safari }
+      guard let app = try AgentApp.resolve(AgentApp.braveIdentifier, additionalApps: apps) else {
+        throw PageAction.unsupportedBrowser
+      }
+      return app
+    }
+    let base = withoutSubmitQualifier(request)
+    if let parts = base.fields(#"(?:please )?search (\#(webEngine)) for (.+)"#)
+      ?? base.fields(#"(?:please )?(google) (.+)"#) {
+      let engine = parts[0].lowercased()
+      let scoped = parts[1].fields(#"(.+) (?:in|using) (safari|brave(?: browser)?)"#)
+      let destination = try browser(scoped?[1] ?? engine)
+      let raw = scoped?[0] ?? parts[1]
+      let query = raw.fields(#"["“]([^"“”]+)["”]"#)?.first ?? raw
+      guard !NativeGoal.isSensitive(query),
+            !query.matches(#".*\b(?:clipboard|selected text|highlighted text|my selection|this selection)\b.*"#) else {
+        throw AgentError(.unsupported, "That query may include private information. I didn’t send it to a search engine.")
+      }
+      guard !query.contains(where: { "\"“”".contains($0) }), query.utf8.count <= 1_024,
+            !query.matches(#".*\b(?:don['’]t|do not|without submitting|instead of|unless)\b.*"#) else {
+        throw AgentError(.invalidInput, "Say one search query, including the search engine you want.")
+      }
+      if request != base {
+        guard spoken, engine.hasPrefix("brave"), destination.isBrave else {
+          throw AgentError(.unsupported, "To fill without submitting, say “Type hiking trails into the search box in Brave”.")
+        }
+        return .workflow([.openWebsite(.braveSearch, browser: destination), .web(destination, .typeSearch(query))])
+      }
+      guard let url = SearchSite(engine).address(for: query) else { throw AgentError(.invalidInput, "Invalid search text.") }
+      return .openWebsite(url, browser: destination)
+    }
+    // Spoken paths support literal, simple components. Do not synthesize a
+    // protocol, port, userinfo, query or fragment from additional phrases.
+    let action = #"(?:go to|open|visit|navigate to|take me to) (?:the website )?"#
+    let hostPattern = #"(?:(?:[a-z0-9-]+ dot )+[a-z]{2,12}|\#(URL.domainPattern))"#
+    let browserSuffix = #"(?: (?:in|using) (Safari|Brave(?: Browser)?))?"#
+    if spoken, request.mentions("slash"), let parts = request.fields(action + #"(\#(hostPattern))((?:(?:/| slash )[a-z0-9_][a-z0-9._-]*){1,8})"# + browserSuffix) {
+      let host = parts[0].lowercased().replacingOccurrences(of: " dot ", with: ".")
+      let path = parts[1].replacingOccurrences(of: " slash ", with: "/", options: .caseInsensitive)
+      guard !path.contains(".."), !NativeGoal.isSensitive(path),
+            let url = try websiteAddress(host + path, explicitSite: parts.count == 3) else {
+        throw AgentError(.unsupported, "Say the exact website, followed by slash and a simple path.")
+      }
+      return try .openWebsite(url, browser: browser(parts.count == 3 ? parts[2] : "Safari"))
+    }
+    guard spoken, let parts = request.fields(action + #"((?:[\w-]+ dot )+[a-z]{2,12}|\S+)"# + browserSuffix),
+          request.matches(#"(?:go to|navigate to|take me to) .+"#) || parts[0].matches(#".+ dot .+"#)
+          || request.mentions("website") || request.mentions("using") else { return nil }
+    let host = parts[0].replacingOccurrences(of: " dot ", with: ".", options: .caseInsensitive)
+    guard let url = try websiteAddress(host, explicitSite: parts.count > 1 || host.hasPrefix("https://")) else { return nil }
+    return try .openWebsite(url, browser: browser(parts.count == 2 ? parts[1] : "Safari"))
+  }
+}
+
+extension URL {
+  func navigationPreview(in browser: AgentApp) -> String {
+    for site in SearchSite.allCases where absoluteString.hasPrefix(site.prefix) {
+      guard let query = absoluteString.dropFirst(site.prefix.count).removingPercentEncoding,
+            query.rangeOfCharacter(from: .controlCharacters) == nil,
+            site.address(for: query) == self else { break }
+      return "Search \(site.rawValue) for “\(query)” in \(browser.rawValue). This sends your query to \(site.rawValue)."
+    }
+    return "Open \(absoluteString) in \(browser.rawValue)."
   }
 }

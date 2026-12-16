@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import CoreServices
 import AgentKit
 import Core
 
@@ -189,8 +190,8 @@ struct MenuMatch {
 
   /// Both document creation paths supply their own check of the new destination.
   /// Revalidate the focused editor before a single write and each readback.
-  func fillBlankEditor(_ editor: AXUIElement, in window: AXUIElement, target: String, text: String,
-                       checkDestination: @escaping @MainActor () throws -> Void) -> PreparedStep {
+  func checkNewEditor(_ editor: AXUIElement, in window: AXUIElement, target: String, text: String?,
+                      checkDestination: @escaping @MainActor () throws -> Void) throws -> PreparedStep.Check {
     @MainActor func checkEditor() throws {
       try checkDestination()
       guard editor.belongs(to: process.processIdentifier),
@@ -200,12 +201,19 @@ struct MenuMatch {
             editor.get(Ax.subroleAttr) != kAXSecureTextFieldSubrole,
             editor.get(Ax.enabledAttr) == true else { throw AgentError.stale }
     }
-    return PreparedStep(target: target) {
+    @MainActor func requireBlank() throws {
       try checkEditor()
       guard editor.writableValue, editor.attribute(kAXNumberOfCharactersAttribute) as? Int == 0,
             editor.attribute(kAXValueAttribute) as? String == "" else {
         throw AgentError(.unsupported, "\(app.rawValue) did not expose a blank writable editor. Check the new item.")
       }
+    }
+    guard let text else {
+      try requireBlank()
+      return .verified
+    }
+    return .next(PreparedStep(target: target) {
+      try requireBlank()
       try Task.checkCancellation()
       let result = AXUIElementSetAttributeValue(editor, kAXValueAttribute as CFString, text as CFString)
       guard result == .success || result == .cannotComplete else {
@@ -217,14 +225,29 @@ struct MenuMatch {
             size <= text.utf16.count + 1,
             let value = editor.attribute(kAXValueAttribute) as? String else { return .pending }
       return value == text || (app == .notes && value == text + "\n") ? .verified : .pending
-    }
+    })
   }
 
-  func folder() throws -> Folder {
+  private func focusedFolder() throws -> (AXUIElement, URL) {
     let original = try window()
     guard let folder = original.url(kAXDocumentAttribute), folder.isFileURL,
           folder.host?.isEmpty != false else {
       throw AgentError(.unsupported, "Select a local folder in a Finder window.")
+    }
+    return (original, folder)
+  }
+
+  func currentFolderName() throws -> String {
+    let (original, folder) = try focusedFolder()
+    try recheck(original, frontmost: false)
+    guard original.url(kAXDocumentAttribute) == folder else { throw AgentError.stale }
+    return folder.lastPathComponent
+  }
+
+  func folder(includeDownloadDates: Bool) throws -> Folder {
+    let (original, folder) = try focusedFolder()
+    if includeDownloadDates, folder.standardizedFileURL.path != (try FinderLocation.downloads.url()).standardizedFileURL.path {
+      throw AgentError.stale
     }
     var names: [String] = []
     var seen = Set<URL>()
@@ -242,7 +265,79 @@ struct MenuMatch {
     guard !names.isEmpty else {
       throw AgentError(.unsupported, "Finder exposed no verifiable item URLs. Try List view in a nonempty folder.")
     }
-    return Folder(name: folder.lastPathComponent, items: names, truncated: incomplete)
+    // Only on a request for recent downloads, ask Spotlight for one date
+    // attribute of each visible local child. Never search the index or
+    // substitute creation/modification time for an unknown download date.
+    var dates: [String: Date] = [:]
+    if includeDownloadDates {
+      let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+      for name in names.prefix(100) {
+        try Task.checkCancellation()
+        guard ContinuousClock.now < deadline else { break }
+        let url = folder.appendingPathComponent(name, isDirectory: false)
+        guard ![".", ".."].contains(name), !name.contains("/"),
+              let item = MDItemCreateWithURL(nil, url as CFURL),
+              let date = MDItemCopyAttribute(item, kMDItemDownloadedDate) as? Date else { continue }
+        dates[name] = date
+      }
+      try recheck(original, frontmost: false)
+      guard original.url(kAXDocumentAttribute) == folder else { throw AgentError.stale }
+    }
+    return Folder(name: folder.lastPathComponent, items: names, truncated: incomplete, downloadDates: dates) { name in
+      try prepareFileSelection(name, in: folder, window: original)
+    }
+  }
+
+  /// In Finder list view, pin an actual local child and the row that owns
+  /// its URL. Only use the selection attribute. AXPress could open the file.
+  private func prepareFileSelection(_ name: String, in folder: URL, window: AXUIElement) throws -> PreparedStep {
+    try recheck(window, frontmost: false)
+    guard window.url(kAXDocumentAttribute) == folder else { throw AgentError.stale }
+    func container(of element: AXUIElement) -> (row: AXUIElement, table: AXUIElement)? {
+      var ancestor = element
+      for _ in 0..<8 {
+        guard ancestor != window, ancestor.belongs(to: process.processIdentifier),
+              let parent = ancestor.element(kAXParentAttribute) else { break }
+        if ancestor.get(Ax.roleAttr) == kAXRowRole {
+          guard let tableRole = parent.get(Ax.roleAttr), [kAXTableRole, kAXOutlineRole].contains(tableRole),
+                parent.belongs(to: process.processIdentifier), parent.element(kAXWindowAttribute) == window,
+                parent.attribute(kAXSubroleAttribute) as? String != "AXSourceList" else { break }
+          return (ancestor, parent)
+        }
+        ancestor = parent
+      }
+      return nil
+    }
+    var matches: [(file: AXUIElement, url: URL, row: AXUIElement, table: AXUIElement)] = []
+    try scan(window) { element, role, _ in
+      guard role != kAXToolbarRole, role != kAXTextFieldRole, role != kAXTextAreaRole,
+            element.attribute(kAXSubroleAttribute) as? String != "AXSourceList" else { return false }
+      guard let url = element.url(kAXURLAttribute), url.isFileURL, url.host?.isEmpty != false,
+            url.lastPathComponent == name,
+            url.deletingLastPathComponent().standardizedFileURL.path == folder.standardizedFileURL.path,
+            let (row, table) = container(of: element) else { return true }
+      if !matches.contains(where: { $0.row == row }) { matches.append((element, url, row, table)) }
+      return true
+    }
+    guard matches.count == 1, let match = matches.first, match.table.writable(kAXSelectedRowsAttribute) else {
+      throw AgentError(.unsupported, "Finder must show one selectable row for that file. Try List view.")
+    }
+    @MainActor func currentSelection(frontmost: Bool = true) throws -> [AXUIElement] {
+      try recheck(window, frontmost: frontmost)
+      guard window.url(kAXDocumentAttribute) == folder, match.file.url(kAXURLAttribute) == match.url,
+            let current = container(of: match.file), current.row == match.row, current.table == match.table,
+            let rows = match.table.attribute(kAXSelectedRowsAttribute) as? [AXUIElement] else { throw AgentError.stale }
+      return rows
+    }
+    let original = try currentSelection(frontmost: false)
+    return PreparedStep(target: "Finder → " + folder.lastPathComponent, execute: {
+      guard try currentSelection() == original else { throw AgentError.stale }
+      if original == [match.row] { return }
+      guard AXUIElementSetAttributeValue(match.table, kAXSelectedRowsAttribute as CFString, [match.row] as CFArray) == .success
+      else { throw AgentError(.verificationFailed, "Finder didn’t accept the selection.") }
+    }, check: {
+      try currentSelection() == [match.row] ? .verified : .pending
+    })
   }
 
   func hasWebAddress(_ url: URL) throws -> Bool {

@@ -47,7 +47,11 @@ Open **Settings…** from the Kbdcmd menu bar icon. Under **General**, turn on *
 
 ## Experimental Mac agent
 
-To [speak a command](AgentDevelopment/README.md#speak-a-command), run `make agent-install` and enable **Settings → Dictation → Recording → Dictate agent commands** in the updated app. Hold **Control + Shift + Space**, say “Open Calculator” and release. Ordinary dictation still inserts text. By default, the overlay asks before actions such as typing or opening a website. Turn on **Auto-approve agent commands** in the same section to skip these prompts for future voice commands.
+To [speak a command](AgentDevelopment/README.md#speak-a-command), install the matching helper with `make agent-install` and enable **Settings → Dictation → Recording → Dictate agent commands** in the updated app. Hold **Control + Shift + Space**, say **“What can I do here?”** and release. Kbdcmd suggests commands for the app you were using. Ordinary dictation still inserts text.
+
+Try **“Preview open Notes and TextEdit side by side”** to see a plan without running it. Save a frequent command under **Voice commands → Manage…** and say **“Run writing setup”** using the name you chose. Leave auto-approval off while trying speech recognition. Replacing selected text always needs review.
+
+Try the [daily voice walkthrough](AgentDevelopment/README.md#a-daily-voice-trial) for notes, Finder, editing, quick answers and timers. The [trial log](doc/agent-daily-use.md) records where speech recognition and app controls can go wrong.
 
 The [agent development guide](AgentDevelopment/README.md) covers a separate local Swift CLI. Start with a simulation that leaves your apps untouched.
 

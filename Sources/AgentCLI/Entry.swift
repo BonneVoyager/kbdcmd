@@ -44,7 +44,7 @@ struct Runner {
   func run() async -> Int32 {
     do {
       if options.doctor {
-        let promptReady = ["planner.txt", "page.txt", "next-step.txt", "task-plan.txt", "intent.txt", "controls.txt", "goal.txt", "section.txt"].allSatisfy {
+        let promptReady = ["planner.txt", "page.txt", "next-step.txt", "task-plan.txt", "intent.txt", "controls.txt", "goal.txt", "section.txt", "rewrite.txt"].allSatisfy {
           (try? Development.prompt(path: nil, filename: $0)) != nil
         }
         let model = ApplePlanner.unavailableReason ?? (promptReady ? "Available" : "Missing planner prompts. Run make agent-install.")
@@ -65,12 +65,14 @@ struct Runner {
       }
       let fixture = try options.fixture.map { try Development.fixture($0) }
       if options.dictation {
+        let captured = options.sourcePID.map { MacComputer(sourcePID: $0) }
         let channel = AgentPromptChannel(reader: .standardInput, writer: .standardOutput)
         try channel.send(AgentPromptChannel.version)
         let outcome: Outcome
         do {
-          let request = try await channel.receive(String.self, until: .now.advanced(by: RunLimits().task))
-          outcome = await runTask(request, model: model, fixture: fixture, channel: channel)
+          let request = try await channel.receive(AgentPromptChannel.Request.self, until: .now.advanced(by: RunLimits().task))
+          outcome = await runTask(request.prompt, model: model, fixture: fixture, captured: captured,
+                                  channel: channel, numberedButtons: request.buttons, previousPID: request.previousPID)
         } catch is CancellationError {
           // Escape can arrive after the handshake but before the prompt is read.
           outcome = Outcome(.cancelled, "Cancelled.")
@@ -95,7 +97,7 @@ struct Runner {
       }
       try outputJSON(Result(mode: mode, outcome: outcome))
     } else {
-      let message = TerminalText.escapeControls(outcome.message, preservingLayout: options.dryRun)
+      let message = TerminalText.escapeControls(outcome.message, preservingLayout: options.dryRun || outcome.route == .localAnswer)
       let prefix = mode == "fixture" ? "[simulation] " : ""
       if !options.dryRun, let steps = outcome.steps {
         for (index, step) in steps.enumerated() where step.status == .success {
@@ -127,28 +129,75 @@ struct Runner {
     }
   }
 
+  @MainActor private static func transcriptLines(_ query: TranscriptQuery) async throws -> (lines: [String], partial: Bool) {
+    let archive = MeetingTranscriptArchive.shared
+    let dates = try query.interval()
+    switch query.request {
+    case .titles(let limit):
+      let entries = try await archive.recent(limit: limit, during: dates)
+      return (entries.map { "\($0.displayTitle.prefix(64)) · \($0.startedAt.formatted(date: .abbreviated, time: .shortened))" }, false)
+    case .mentions(let phrase):
+      let hits = try await archive.mentions(of: phrase, during: dates)
+      let lines = hits.matches.map { hit in
+        let date = hit.startedAt.formatted(date: .abbreviated, time: .shortened)
+        return "\(hit.title) · \(date) · \(hit.line)"
+      }
+      return (lines, hits.partial)
+    }
+  }
+
   private func provider() -> LocalPlanner? {
     if options.planner == .rules || (options.planner == .auto && options.scenarios != nil) { return nil }
     return LocalPlanner(promptPath: options.prompt)
   }
 
-  func runTask(_ request: String, model: LocalPlanner?, fixture: FixtureWorkspace?,
-               channel: AgentPromptChannel? = nil,
+  func runTask(_ request: String, model: LocalPlanner?, fixture: FixtureWorkspace?, captured: MacComputer? = nil,
+               channel: AgentPromptChannel? = nil, numberedButtons: [String] = [], previousPID: pid_t? = nil,
+               simulatedSpeech: Bool = false,
                approveSimulation: Bool = true, onSuggestion: @escaping (Route) -> Void = { _ in }) async -> Outcome {
     let worker = Task { @MainActor in
       do {
+        // The menu app handles its own navigation directly. Expose the same
+        // preview here without letting a fixture reach the running workspace.
+        if let action = AgentWorkspaceAction(request) {
+          if options.trace { diagnostic("[agent] route workspace") }
+          if options.dryRun { return Outcome(.preview, action.preview, route: .workspace) }
+          return Outcome(.unsupported, "Use Control Shift Space in Kbdcmd for this command.", route: .workspace)
+        }
         // A simulation resolves only its synthetic target and the built-in
         // vocabulary. Never consult real installed apps for a fixture.
         let additionalApps = fixture?.apps ?? MacComputer.thirdPartyApps
+        let dictated = options.dictation || (simulatedSpeech && fixture != nil)
+        let computer: any Computer
+        let foreground: AgentApp?
+        if let fixture {
+          computer = fixture
+          foreground = dictated ? fixture.foreground : nil
+        } else {
+          let mac = captured ?? MacComputer()
+          computer = mac
+          foreground = mac.foreground
+        }
+        // Settings has no shortcut-down window. Give implicit commands a
+        // labelled example only in its read-only preview. Never invent a
+        // target for a real request, a captured window, or a fixture.
+        let example = options.dryRun && options.dictation && fixture == nil && captured == nil
         let plan = try await Planner.plan(request, model: model, forceModel: options.planner == .apple,
-                                          dictated: options.dictation,
-                                          additionalApps: additionalApps) { route in
+                                          dictated: dictated, foreground: example ? .textEdit : foreground,
+                                          previousApplication: fixture == nil ? captured?.capturePrevious(previousPID) : nil,
+                                          additionalApps: additionalApps, numberedButtons: numberedButtons) { route in
           onSuggestion(route)
           if options.trace { diagnostic("[agent] model suggested \(route.rawValue)") }
         }
         if options.trace { diagnostic("[agent] route \(plan.command.route.rawValue)") }
-        if options.dryRun { return plan.command.previewOutcome(autoApprove: options.autoApprove) }
-        let computer: any Computer = fixture ?? MacComputer()
+        if options.dryRun {
+          let result = plan.command.previewOutcome(autoApprove: options.autoApprove)
+          if example, let app = plan.foreground {
+            return Outcome(.preview, "Example with \(app.rawValue) in front\n\(result.message)",
+                           route: result.route, steps: result.steps)
+          }
+          return result
+        }
         let approve: AgentRuntime.Approval
         let clarify: AgentRuntime.Clarification?
         if let channel {
@@ -176,8 +225,12 @@ struct Runner {
           clarify = Self.canConfirm ? Self.chooseSearchBox : nil
         }
         let stepPlanner = options.planner == .apple || plan.isInferred ? model : nil
+        // Simulations can never fall through to the user's real meetings.
+        let lookup: AgentRuntime.TranscriptLookup? = fixture == nil ? Self.transcriptLines : nil
+        let rewrite: AgentRuntime.Rewrite? = model == nil ? nil : Self.reviseSelection
         let runtime = AgentRuntime(computer: computer, stepPlanner: stepPlanner,
-                                   autoApprove: options.autoApprove && approveSimulation, clarify: clarify, trace: { name in
+                                   autoApprove: options.autoApprove && approveSimulation,
+                                   transcriptLookup: lookup, rewrite: rewrite, clarify: clarify, trace: { name in
           if options.trace { diagnostic("[agent] \(name)") }
         }, approve: approve)
         return await runtime.run(plan)
@@ -207,6 +260,11 @@ struct Runner {
   }
 
   private static var canConfirm: Bool { isatty(STDIN_FILENO) == 1 && isatty(STDERR_FILENO) == 1 }
+  private static func reviseSelection(_ text: String, mode: SelectionLanguageTask) async throws -> String {
+    let prompt = try Development.prompt(path: nil, filename: "rewrite.txt")
+    return try await ApplePlanner(instructions: prompt).revise(text, mode: mode)
+  }
+
   private static let approvalGuidance = "Review this request in an interactive terminal, or use --auto-approve for a trusted task."
 
   private static func confirm(_ preview: String, target: String) async throws -> Bool {
@@ -239,6 +297,10 @@ struct Runner {
 
 private extension AgentPromptChannel {
   func finish(_ outcome: Outcome) throws {
+    if outcome.status == .success, outcome.route == .listButtons, !outcome.items.isEmpty {
+      try send(AgentPromptSession.Event.buttons(title: outcome.message, labels: outcome.items))
+      return
+    }
     var details: [String] = []
     for (index, step) in (outcome.steps ?? []).enumerated() where step.status == .success {
       details.append("\(index + 1). \(step.message)")
@@ -252,7 +314,7 @@ private extension AgentPromptChannel {
     }
     let message = outcome.status == .permissionDenied
       ? "Check access for Kbdcmd and kbdcmd-agent in System Settings → Privacy & Security → Accessibility."
-      : TerminalText.escapeControls(outcome.message)
+      : TerminalText.escapeControls(outcome.message, preservingLayout: outcome.status == .preview || outcome.route == .localAnswer)
     try send(AgentPromptSession.Event.finished(status: outcome.status.rawValue, message: message,
       details: details.map(TerminalText.escapeControls)))
   }

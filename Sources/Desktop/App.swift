@@ -201,6 +201,7 @@ private struct MenuBarContent: View {
     Text("Kbdcmd v0.7.0")
     let selected = meeting.phase == .idle ? dictationModel : liveModel
     SpeechMenuStatus(model: selected, status: .forModel(selected))
+    AgentTimerMenu(timer: workspace.timer)
     Divider()
     Button(WorkspaceDestination.liveTranscript.menuTitle, action: workspace.showLiveTranscript)
     Button(WorkspaceDestination.settings.menuTitle, action: workspace.showSettings)
@@ -229,19 +230,26 @@ struct KbdcmdApp: App {
     MenuBarExtra {
       MenuBarContent(meeting: appDelegate.meeting, workspace: appDelegate.workspace)
     } label: {
-      MeetingMenuBarLabel(meeting: appDelegate.meeting)
+      MeetingMenuBarLabel(meeting: appDelegate.meeting, timer: appDelegate.workspace.timer)
     }
   }
 }
 
 private struct MeetingMenuBarLabel: View {
   @ObservedObject var meeting: MeetingTranscription
+  @ObservedObject var timer: AgentTimer
 
   var body: some View {
     switch meeting.phase {
     case .transcribing: Label("Kbdcmd is transcribing", systemImage: "record.circle")
     case .paused: Label("Kbdcmd meeting paused", systemImage: "pause.circle")
-    default: Label("Kbdcmd", systemImage: "keyboard")
+    default:
+      switch timer.countdown.state {
+      case .finished: Text("Time’s up")
+      case .running: Label("Kbdcmd timer running", systemImage: "timer")
+      case .paused: Label("Kbdcmd timer paused", systemImage: "pause.circle")
+      case .idle: Label("Kbdcmd", systemImage: "keyboard")
+      }
     }
   }
 }
@@ -399,6 +407,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
       self?.workspace.showLiveTranscript()
     }
     guard started else { return }
+    DictationController.shared.onAgentWorkspaceAction = { [weak self] action in
+      guard let self else { throw CancellationError() }
+      return try await self.workspace.navigate(action)
+    }
     print("✓ Kbdcmd daemon started - listening for keyboard shortcuts!")
   }
 

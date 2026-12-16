@@ -100,7 +100,7 @@ struct WordReplacementSettings: View {
         || rule.variants.contains { $0.localizedStandardContains(search) }
     }
     return VStack(spacing: 8) {
-      RuleField("Search", text: $query)
+      WorkspaceTextField("Search", text: $query)
         .accessibilityLabel("Search replacements")
       if saved == nil { ruleButton(draft, isNew: true) }
       if results.isEmpty {
@@ -164,7 +164,7 @@ struct WordReplacementSettings: View {
           variantField
           VStack(alignment: .leading, spacing: 5) {
             fieldLabel("Replacement")
-            RuleField("e.g. GitHub", text: $draft.replacement)
+            WorkspaceTextField("e.g. GitHub", text: $draft.replacement)
               .accessibilityLabel("Replacement")
               .onSubmit { if canSave { save() } }
           }
@@ -285,7 +285,7 @@ struct WordReplacementSettings: View {
         .pickerStyle(.segmented)
         .fixedSize()
       }
-      RuleField("Type a sentence to test this rule", text: $sample)
+      WorkspaceTextField("Type a sentence to test this rule", text: $sample)
         .onSubmit { if canSave { save() } }
       if !sample.isEmpty {
         Text(preview)
@@ -358,27 +358,6 @@ struct WordReplacementSettings: View {
     } catch {
       saveError = error.localizedDescription
     }
-  }
-}
-
-private struct RuleField: View {
-  let prompt: String
-  @Binding var text: String
-  @FocusState private var focused: Bool
-
-  init(_ prompt: String, text: Binding<String>) {
-    self.prompt = prompt
-    _text = text
-  }
-
-  var body: some View {
-    TextField(prompt, text: $text)
-      .autocorrectionDisabled()
-      .textFieldStyle(.plain)
-      .focused($focused)
-      .padding(.horizontal, 9)
-      .frame(minHeight: WorkspaceDocumentStyle.sectionHeaderHeight)
-      .modifier(WorkspaceFieldStyle(focused: $focused))
   }
 }
 

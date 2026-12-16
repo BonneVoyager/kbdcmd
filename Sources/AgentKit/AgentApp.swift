@@ -23,8 +23,23 @@ public struct AgentApp: Equatable, Sendable {
   public static let calendar = Self("Calendar", "com.apple.iCal")
   public static let reminders = Self("Reminders", "com.apple.reminders")
   public static let preview = Self("Preview", "com.apple.Preview")
-  public static let builtIns: [Self] = [.notes, .finder, .safari, .textEdit, .mail, .settings,
-                                        .calculator, .calendar, .reminders, .preview]
+  // Pinned names and bundle identifiers are checked against the system copy on
+  // every use. Do not treat arbitrary com.apple.* identifiers as system apps.
+  private static let communicationApps = [
+    Self("Contacts", "com.apple.AddressBook"), Self("Messages", "com.apple.MobileSMS"),
+    Self("FaceTime", "com.apple.FaceTime"), Self("VoiceMemos", "com.apple.VoiceMemos"),
+  ]
+  public static let builtIns: [Self] = [
+    .notes, .finder, .safari, .textEdit, .mail, .settings, .calculator, .calendar, .reminders, .preview,
+    Self("Books", "com.apple.iBooksX"), Self("Clock", "com.apple.clock"),
+    Self("Dictionary", "com.apple.Dictionary"), Self("Freeform", "com.apple.freeform"),
+    Self("Maps", "com.apple.Maps"), Self("Music", "com.apple.Music"), Self("News", "com.apple.news"),
+    Self("Photos", "com.apple.Photos"), Self("Podcasts", "com.apple.podcasts"),
+    Self("QuickTime Player", "com.apple.QuickTimePlayerX"), Self("Stickies", "com.apple.Stickies"),
+    Self("Stocks", "com.apple.stocks"), Self("TV", "com.apple.TV"), Self("Weather", "com.apple.weather"),
+  ] + communicationApps
+
+  var limitsInteraction: Bool { self == .settings || Self.communicationApps.contains(self) }
 
   public var isThirdParty: Bool { !identifier.hasPrefix("com.apple.") }
   package static let braveIdentifier = "com.brave.Browser"
@@ -45,8 +60,16 @@ public struct AgentApp: Equatable, Sendable {
 
   private func matches(_ name: String) -> Bool {
     rawValue.caseInsensitiveCompare(name) == .orderedSame || identifier.caseInsensitiveCompare(name) == .orderedSame
-      || (self == .textEdit && name.caseInsensitiveCompare("Text Edit") == .orderedSame)
+      || matchesSpacing(of: name)
       || (isBrave && name.caseInsensitiveCompare("Brave") == .orderedSame)
+  }
+
+  // Dictation can split a compound name such as ChatGPT. Only ignore spaces
+  // in names, never in bundle identifiers. Resolution still requires uniqueness.
+  private func matchesSpacing(of name: String) -> Bool {
+    guard !rawValue.contains("."), !name.contains("."), rawValue.count >= 4 else { return false }
+    let joined = rawValue.replacingOccurrences(of: " ", with: "")
+    return joined.caseInsensitiveCompare(name.replacingOccurrences(of: " ", with: "")) == .orderedSame
   }
 
   static func resolve(_ name: String, additionalApps: [Self]) throws -> Self? {

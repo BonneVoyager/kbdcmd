@@ -252,6 +252,7 @@ struct SettingsView: View {
 
   private let meeting: MeetingTranscription
   private let archiveListRequest: UUID
+  @Binding private var requestedTranscript: ArchivedMeetingTranscript?
   @Binding private var destination: WorkspaceDestination
   @Binding private var section: SettingsSection
   @ViewState private var scrollPosition: ScrollPosition
@@ -261,7 +262,8 @@ struct SettingsView: View {
   @ViewState private var archiveNavigation = UUID()
   @ViewState private var visitedDestinations: Set<WorkspaceDestination> = []
   @ViewState private var hoveredDestination: WorkspaceDestination?
-  @ViewState private var showsWordReplacements = false
+  private enum SettingsDetail { case replacements, voiceCommands }
+  @ViewState private var settingsDetail: SettingsDetail?
   @FocusState private var focusedDestination: WorkspaceDestination?
   @FocusState private var hotwordsFocused: Bool
   @Environment(\.colorScheme) private var colorScheme
@@ -299,10 +301,12 @@ struct SettingsView: View {
     meeting: MeetingTranscription,
     destination: Binding<WorkspaceDestination>,
     section: Binding<SettingsSection>,
-    archiveListRequest: UUID
+    archiveListRequest: UUID,
+    requestedTranscript: Binding<ArchivedMeetingTranscript?>
   ) {
     self.meeting = meeting
     self.archiveListRequest = archiveListRequest
+    _requestedTranscript = requestedTranscript
     _destination = destination
     _section = section
     _scrollPosition = ViewState(initialValue: ScrollPosition(id: section.wrappedValue, anchor: .top))
@@ -343,6 +347,13 @@ struct SettingsView: View {
     .onChange(of: liveModel) { old, _ in prepareSpeechModel(.liveTranscribe, replacing: old) }
     .onChange(of: section) { _, selected in
       if selected != .dictation { shortcutRecorder.stop() }
+    }
+    .onChange(of: requestedTranscript?.id, initial: true) {
+      guard let transcript = requestedTranscript else { return }
+      requestedTranscript = nil
+      guard destination == .archive else { return }
+      archiveNavigation = UUID()
+      archivedTranscript = transcript
     }
     .onChange(of: archiveListRequest) {
       showArchiveList()
@@ -475,10 +486,15 @@ struct SettingsView: View {
       if hasVisited(.settings) {
         settingsPage
           .padding(.top, documentTopPadding)
-          .workspacePageVisible(destination == .settings && !showsWordReplacements)
-        if showsWordReplacements {
-          WordReplacementSettings(store: replacements, meetingActive: meetingOptionsLocked) {
-            showsWordReplacements = false
+          .workspacePageVisible(destination == .settings && settingsDetail == nil)
+        if let settingsDetail {
+          Group {
+            switch settingsDetail {
+            case .replacements:
+              WordReplacementSettings(store: replacements, meetingActive: meetingOptionsLocked) { self.settingsDetail = nil }
+            case .voiceCommands:
+              AgentRoutineSettings(store: .shared, shortcutEnabled: agentShortcutEnabled) { self.settingsDetail = nil }
+            }
           }
           .frame(maxWidth: Self.documentWidth)
           .workspacePageVisible(destination == .settings)
@@ -839,7 +855,7 @@ struct SettingsView: View {
       Button {
         hotwordsFocused = false
         shortcutRecorder.stop()
-        showsWordReplacements = true
+        settingsDetail = .replacements
       } label: {
         settingRow("Word replacements", detail: "Correct words and phrases after recognition with any speech model.") {
           let count = replacements.rules.count
@@ -878,10 +894,14 @@ struct SettingsView: View {
       toggleRow("Dictate agent commands", detail: agentShortcutDescription, isOn: $settings.agentShortcutEnabled)
         .disabled(!settings.dictationEnabled || settings.transcribeShortcut.conflictsWithAgentPrompt)
       rowDivider
+      settingRow("Voice commands", detail: "See what you can say and give frequent tasks a short name.") {
+        Button("Manage…") { settingsDetail = .voiceCommands }
+      }
+      rowDivider
       toggleRow("Auto-approve agent commands",
-        detail: "Skip confirmation for spoken commands, including clicks, typing and opening websites.",
+        detail: "Skip confirmation for clicks, typing and websites. Replacing selected text always needs review.",
         isOn: $settings.autoApproveAgentCommands)
-        .disabled(!settings.dictationEnabled || !settings.agentShortcutEnabled || settings.transcribeShortcut.conflictsWithAgentPrompt)
+        .disabled(!agentShortcutEnabled)
       rowDivider
       settingRow("Cancel shortcut", detail: "Discard a recording or stop an agent command.") {
         Picker("Cancel shortcut", selection: $settings.cancelShortcut) {
@@ -968,6 +988,10 @@ struct SettingsView: View {
     }
   }
 
+  private var agentShortcutEnabled: Bool {
+    settings.dictationEnabled && settings.agentShortcutEnabled && !settings.transcribeShortcut.conflictsWithAgentPrompt
+  }
+
   private var agentShortcutDescription: String {
     let keys = TranscribeShortcut.agentPrompt.label
     if settings.transcribeShortcut.conflictsWithAgentPrompt {
@@ -976,7 +1000,7 @@ struct SettingsView: View {
     guard FileManager.default.isExecutableFile(atPath: AgentPromptSession.installedExecutable.path) else {
       return "To use \(keys), run make agent-install in the Kbdcmd project first."
     }
-    return "Hold \(keys) to speak a command. Release to run it."
+    return "Hold \(keys) to speak, then release to run. Try “What can I say?” or “What can I click here?”"
   }
 
   private var transcribeShortcutRow: some View {

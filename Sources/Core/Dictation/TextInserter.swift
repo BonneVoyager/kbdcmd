@@ -100,7 +100,7 @@ public enum TextInserter {
       formatting: formatting, replacing: trigger)
   }
 
-  private static func readText(in element: AXUIElement, range: NSRange) -> String? {
+  package static func readText(in element: AXUIElement, range: NSRange) -> String? {
     var value: CFTypeRef?
     guard let parameter = Ax.selectedTextRangeAttr.setter(range),
       AXUIElementCopyParameterizedAttributeValue(

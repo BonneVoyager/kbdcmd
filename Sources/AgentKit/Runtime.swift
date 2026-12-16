@@ -18,10 +18,15 @@ public struct RunLimits {
   /// A zero-based choice narrows the target. It never approves the operation.
   public typealias Clarification = @MainActor (_ target: String, _ labels: [String]) async throws -> Int?
 
+  public typealias TranscriptLookup = @MainActor (TranscriptQuery) async throws -> (lines: [String], partial: Bool)
+  public typealias Rewrite = @MainActor (String, SelectionLanguageTask) async throws -> String
+  private let rewrite: Rewrite?
+  private let transcriptLookup: TranscriptLookup?
   private let computer: any Computer
   private let stepPlanner: (any StepPlanner)?
   private var history: [UIAction] = []
   private var completedGoals: [Route] = []
+  private var requiredForeground: AgentApp?
   private var previousControl: (app: AgentApp, session: ControlSession)?
   private var decisions: [UIAction] = []
   private let autoApprove: Bool
@@ -32,17 +37,20 @@ public struct RunLimits {
   private var calls = 0
   private var changeAttempts = 0
   private var expectedPage: PageIdentity?
+  private var expectedFolder: PreparedStep?
   private var deadline = ContinuousClock.now
   private var started = false
 
   public init(computer: any Computer, limits: RunLimits = .init(), stepPlanner: (any StepPlanner)? = nil,
-              autoApprove: Bool = false,
-              clarify: Clarification? = nil,
+              autoApprove: Bool = false, transcriptLookup: TranscriptLookup? = nil,
+              rewrite: Rewrite? = nil, clarify: Clarification? = nil,
               trace: @escaping (String) -> Void = { _ in },
               approve: @escaping Approval = { _, _ in
                 throw AgentError(.approvalRequired, "Interactive approval is required.")
               }) {
     self.computer = computer
+    self.transcriptLookup = transcriptLookup
+    self.rewrite = rewrite
     self.stepPlanner = stepPlanner
     self.autoApprove = autoApprove
     self.approve = approve
@@ -69,9 +77,14 @@ public struct RunLimits {
       // Check every destination before the first change. Resolve live controls
       // only at their own step, after earlier steps have changed the UI.
       for goal in goals {
-        if let app = goal.targetApp { try computer.checkTarget(app) }
+        if case .sideBySide(let left, let right) = goal {
+          try computer.checkTarget(left)
+          try computer.checkTarget(right)
+        } else if let app = goal.targetApp { try computer.checkTarget(app) }
       }
       if command.requiresAccessibility { try computer.requireAccessibility() }
+      requiredForeground = plan.foreground
+      try verifyForeground()
       if plan.confirmInterpretation {
         try await confirm(command.preview, target: "Model interpretation")
       }
@@ -82,10 +95,12 @@ public struct RunLimits {
         priorChanges = changeAttempts
         history.removeAll(keepingCapacity: true)
         if goal.targetApp?.isBrave != true { expectedPage = nil }
+        if goal.targetApp != .finder { expectedFolder = nil }
         if goals.count > 1 { trace("goal \(index + 1)/\(goals.count) \(goal.route.rawValue)") }
         try checkTime()
         let result = try await execute(goal.resolvingResults(completed), next: goals.dropFirst(index + 1).first)
         try checkTime()
+        requiredForeground = nil
         let outcome = Outcome(.success, result.message, route: goal.route, calls: calls - stepCalls,
                               partial: result.partial, items: result.items, decisions: Array(decisions.dropFirst(stepDecisions)))
         if goals.count == 1 { return outcome }
@@ -124,12 +139,151 @@ public struct RunLimits {
     case .native(let app, let goal):
       return try await resolve(goal, in: app, for: command, next: next)
     case .workflow: throw AgentError(.invalidInput, "Nested plans are unsupported.")
+    case .draftSelection(let app, let transfer):
+      guard requiredForeground == app else { throw AgentError.stale }
+      try computer.checkTarget(transfer.app)
+      let selected = try observe("read_selection") { try computer.selection(in: app, forEditing: false) }.text
+      let text = transfer.summary ? try await summarize(selected, in: app) : selected
+      let destination = transfer.draft(with: text)
+      try destination.validate()
+      return try await writeDraft(destination, selection: (app, selected))
+    case .readSelection(let app, .summary):
+      guard requiredForeground == app else { throw AgentError.stale }
+      guard rewrite != nil else { throw Self.summaryUnavailable }
+      try await confirm(command.preview, target: app.approvalName)
+      let source = try observe("read_selection") { try computer.selection(in: app, forEditing: false) }.text
+      let summary = try await summarize(source, in: app)
+      return Outcome(.success, "Summary from Apple Intelligence", items: [summary])
+    case .readSelection(let app, .count):
+      guard requiredForeground == app else { throw AgentError.stale }
+      let selection = try observe("read_selection") { try computer.selection(in: app, forEditing: false) }
+      return Outcome(.success, SelectionQuestion.counts(for: selection.text))
+    case .editSelection(let app, let edit):
+      guard requiredForeground == app else { throw AgentError.stale }
+      let selection = try observe("read_selection") { try computer.selection(in: app, forEditing: true) }
+      let replacement = try await edit.replacement(for: selection.text, rewrite: rewrite)
+      try checkTime()
+      try verifyForeground()
+      guard selection.text != replacement else { return Outcome(.success, "The selection already matches. Nothing changed.") }
+      let step = try selection.prepare(replacement)
+      let preview = "Selected text\n\(selection.text)\n\nReplace with\n\(replacement)"
+      try await confirm(preview, target: step.target, requireReview: true)
+      try await perform(step, action: .editSelection)
+      return Outcome(.success, "Verified the replacement in \(app.rawValue).")
+    case .device(let request):
+      guard let device = computer.deviceControls else {
+        throw AgentError(.unsupported, "No device information is available in this simulation.")
+      }
+      switch request {
+      case .battery, .systemVersion, .displays:
+        return Outcome(.success, try observe("read_device") { try device.report(request) })
+      case .mute, .setVolume, .changeVolume, .output:
+        let current = try observe("read_output") { try device.soundOutput() }
+        guard request.changesOutput else { return Outcome(.success, current.description) }
+        let target = try current.applying(request)
+        guard target != current else { return Outcome(.success, current.description + " · Already set") }
+        let step = device.prepareOutput(from: current, to: target)
+        try await confirm(request.preview + "\n" + target.description, target: step.target)
+        let latest = try observe("check_output") { try device.soundOutput() }
+        guard latest == current else {
+          throw AgentError(.staleElement, "The output device or volume changed. Ask again for the current output.")
+        }
+        try await perform(step, action: .adjustOutput)
+        return Outcome(.success, target.description)
+      }
+    case .localAnswer(let answer):
+      return Outcome(.success, try answer.result())
+    case .searchTranscripts(let query):
+      guard let transcriptLookup else {
+        throw AgentError(.unsupported, "This simulation has no local transcript archive.")
+      }
+      try await confirm(query.preview, target: "Kbdcmd · Saved transcripts on this Mac")
+      try charge("search_transcripts")
+      let results = try await transcriptLookup(query)
+      let message = query.resultTitle(empty: results.lines.isEmpty)
+      return Outcome(.success, message, partial: results.partial, items: results.lines)
+    case .guide(.examples):
+      return Outcome(.success, "Hold Control Shift Space and try saying", items: VoiceGuide.examplesToSay)
+    case .guide(.topic(let topic)):
+      return Outcome(.success, topic.hint, items: topic.examples)
+    case .guide(.apps):
+      let apps = try observe("available_apps") { computer.apps }
+      let names = apps.filter {
+        VoiceGuide.safeLabel($0.rawValue) && (try? AgentApp.resolve($0.rawValue, additionalApps: apps)) == $0
+      }.map(\.rawValue)
+      return Outcome(.success, "Say “Open” followed by an app name", items: names.sorted())
+    case .guide(.running(let app)):
+      let state = try activity(app)
+      let description = state == .active ? "open in front" : state == .background ? "open in the background" : "closed"
+      return Outcome(.success, "\(app.rawValue) is \(description).")
+    case .guide(.current(let app)):
+      return Outcome(.success, "You’re using \(app.rawValue).")
+    case .guide(.switchState(let app, let name)):
+      let ui = try observe("get_state") { try computer.inspect(app, matching: name, forVoice: true) }
+      let switches = ui.controls.filter { $0.role == .toggle }
+      guard ui.window == .regular, !ui.truncated, switches.count == 1,
+            let item = switches.first, let state = item.selected else {
+        throw AgentError(.unsupported, "I couldn’t read one matching switch. Show it in the window and ask again.")
+      }
+      return Outcome(.success, "\(item.label ?? name) is \(state ? "on" : "off") in \(app.rawValue).")
+    case .guide(.numbered(let app)):
+      return try observe("get_state") { try computer.inspect(app, matching: nil, forVoice: true) }.numberedButtons(in: app)
+    case .guide(.window(let app, let buttonsOnly)):
+      return try observe("get_state") { try computer.inspect(app, matching: nil, forVoice: true) }
+        .suggestions(in: app, buttonsOnly: buttonsOnly)
+    case .guide(.page(let app, let question)):
+      let read: PageRead = switch question {
+      case .commands: .overview
+      case .site: .address
+      case .links: .buttonsAndLinks
+      }
+      let page = try await readPage("inspect_page", in: app, allowSearch: false) {
+        try computer.inspectPage(app, matching: nil, read: read)
+      }
+      return page.answer(question, in: app)
     case .listApps:
       let apps = try observe("list_apps") { try computer.runningApps() }
       return Outcome(.success, "Running supported apps", items: apps.map(\.approvalName))
+    case .switchBack(let app):
+      guard let current = requiredForeground, current != app else { throw AgentError.stale }
+      let step = try observe("resolve_previous") { try computer.prepareReturn(to: app) }
+      try await bringForward(app, for: command, approval: command.needsApproval ? command.preview : nil, boundActivation: step)
+      return Outcome(.success, "Switched back to \(app.rawValue).")
     case .open(let app):
       try await bringForward(app, for: command, approval: command.needsApproval ? command.preview : nil)
       return Outcome(.success, "\(app.rawValue) is in front.")
+    case .sideBySide(let left, let right):
+      // Resolve both before the first move. Recheck both after the second move.
+      let first = try prepare(.arrangeWindow(left, .left, mainDisplay: true))
+      let second = try prepare(.arrangeWindow(right, .right, mainDisplay: true))
+      try await confirm(command.preview, target: "\(first.target) and \(second.target)")
+      try await perform(first, action: .arrangeWindow)
+      try await perform(second, action: .arrangeWindow)
+      guard case .verified = try observe("verify_pair", first.verify) else { throw AgentError.stale }
+      return Outcome(.success, "\(left.rawValue) and \(right.rawValue) are side by side.")
+    case .newBrowserTab(let app):
+      guard try activity(app) != .closed else {
+        throw AgentError(.unsupported, "Open a \(app.rawValue) window before asking for a new tab.")
+      }
+      try await bringForward(app, for: command, approval: command.preview)
+      let step = try prepare(.newBrowserTab(app))
+      try await perform(step, action: .invokeMenu)
+      return Outcome(.success, "Opened a new tab in \(app.rawValue).")
+    case .setFullScreen(let app, let enabled):
+      let step = try prepare(.setFullScreen(app, enabled))
+      try await confirm(command.preview, target: step.target)
+      try await perform(step, action: .arrangeWindow)
+      return Outcome(.success, "\(app.rawValue) is \(enabled ? "in" : "out of") full screen.")
+    case .setMinimized(let app, let minimized):
+      let step = try prepare(.setMinimized(app, minimized))
+      try await confirm(command.preview, target: step.target)
+      try await perform(step, action: .arrangeWindow)
+      return Outcome(.success, "\(minimized ? "Minimized" : "Restored") the \(app.rawValue) window.")
+    case .arrangeWindow(let app, let layout):
+      let step = try prepare(.arrangeWindow(app, layout))
+      try await confirm(command.preview, target: step.target)
+      try await perform(step, action: .arrangeWindow)
+      return Outcome(.success, "Verified the \(app.rawValue) window layout.")
     case .inspectUI(let app):
       return try observe("get_state") { try computer.inspect(app, matching: nil) }.outcome(for: app)
     case .locateControl(let app, let title):
@@ -139,7 +293,7 @@ public struct RunLimits {
       // links must not crowd a search box out of the inspection results.
       let searchOnly = title == nil && next?.route == .typeSearch
       let page = try await readPage("inspect_page", in: app, allowSearch: command.allowsSearchFallback(before: next)) {
-        try computer.inspectPage(app, matching: title, searchOnly: searchOnly)
+        try computer.inspectPage(app, matching: title, read: searchOnly ? .searchFields : .overview)
       }
       try expectedPage?.verify(page.identity)
       expectedPage = page.identity
@@ -182,8 +336,39 @@ public struct RunLimits {
       guard !items.isEmpty else { throw AgentError(.unsupported, "The app did not expose the requested menu.") }
       return Outcome(.success, "Menus in \(app.rawValue)", partial: items.count > InterfaceSummary.limit,
                      items: Array(items.prefix(InterfaceSummary.limit)))
-    case .listFolder:
-      let folder = try observe("inspect_folder") { try computer.currentFolder() }
+    case .openFolder(let location):
+      let step = try prepare(.openFolder(location))
+      try await confirm(command.preview, target: step.target)
+      try await perform(step, action: .openFolder)
+      expectedFolder = step
+      return Outcome(.success, "Finder is showing \(location.rawValue).")
+    case .folderName:
+      let name = try observe("folder_name") { try computer.currentFolderName() }
+      return Outcome(.success, "Finder is showing \(name).")
+    case .listFolder, .queryFolder:
+      let query: FinderQuery? = if case .queryFolder(let filter) = command { filter } else { nil }
+      let folder = try observe("inspect_folder") {
+        try computer.currentFolder(includeDownloadDates: query?.latestDownloads != nil)
+      }
+      // Recheck the exact folder URL, not just its display name, before
+      // exposing item names or passing them to a later step.
+      if let expectedFolder {
+        guard case .verified = try observe("verify_folder", expectedFolder.verify) else { throw AgentError.stale }
+      }
+      if let query {
+        let matches = try query.result(in: folder)
+        guard query.highlight else { return matches }
+        guard !matches.partial, matches.items.count == 1, let name = matches.items.first else {
+          throw AgentError(.ambiguousTarget, "Choose one exact filename from a complete Finder list.")
+        }
+        guard let prepare = folder.prepareSelection else { throw AgentError.stale }
+        let step = try observe("locate_file") { try prepare(name) }
+        let preview = "Select “\(name)” in \(folder.name) without opening it."
+        try await confirm(preview, target: step.target)
+        try await bringForward(.finder, for: command)
+        try await perform(step, action: .select)
+        return Outcome(.success, "Selected one item in \(folder.name).", items: [name])
+      }
       return Outcome(.success, "Observed items in \(folder.name)", partial: folder.truncated, items: folder.items)
     case .showFind:
       return try await resolve(.find, for: command)
@@ -192,23 +377,71 @@ public struct RunLimits {
     case .openWebsite(let url, let browser):
       try await navigate(to: url, in: browser)
       return Outcome(.success, "\(browser.rawValue) shows the requested address.")
+    case .writeTextEdit, .createNote:
+      return try await writeDraft(command)
+    }
+  }
+
+  private static let summaryUnavailable = AgentError(.modelUnavailable, "Selection summaries need Apple Intelligence on this Mac.")
+
+  private func summarize(_ source: String, in app: AgentApp) async throws -> String {
+    guard let rewrite else { throw Self.summaryUnavailable }
+    let summary = try await rewrite(source, .summary)
+    try checkTime()
+    try EditableSelection.validate(summary)
+    let values = SelectionEdit.protectedValues(source)
+    guard summary.count < source.count, SelectionEdit.protectedValues(summary).allSatisfy(values.contains) else {
+      throw AgentError(.unsupported, "I couldn’t produce a shorter, reliable summary. The selection is unchanged.")
+    }
+    try checkSelection(source, in: app)
+    return summary
+  }
+
+  private func checkSelection(_ source: String, in app: AgentApp) throws {
+    try verifyForeground()
+    let current = try observe("check_selection") { try computer.selection(in: app, forEditing: false) }
+    guard current.text.utf16.elementsEqual(source.utf16) else { throw AgentError.stale }
+  }
+
+  private func writeDraft(_ command: Command, selection: (app: AgentApp, text: String)? = nil) async throws -> Outcome {
+    func reviewSelection(target: String) async throws {
+      guard let selection else { throw AgentError.stale }
+      try await confirm(command.preview, target: "\(selection.app.rawValue) → \(target)", requireReview: true)
+      try checkSelection(selection.text, in: selection.app)
+      // The exact reviewed text is frozen. Only now may we switch apps.
+      requiredForeground = nil
+    }
+    switch command {
     case .writeTextEdit(let text):
-      try await bringForward(.textEdit, for: command, approval: command.preview)
+      if selection != nil { try await reviewSelection(target: "TextEdit") }
+      try await bringForward(.textEdit, for: command, approval: selection == nil ? command.preview : nil)
       let step = try prepare(.newTextDocument(text))
-      try await decide(command, facts: [.active] + [step.source].compactMap { $0 }, options: [.newDocument])
-      try await perform(step, action: .newDocument)
+      let action: UIAction = text == nil ? .blankDocument : .newDocument
+      try await decide(command, facts: [.active] + [step.source].compactMap { $0 }, options: [action])
+      try await perform(step, action: action)
+      if text == nil { return Outcome(.success, "Verified a new blank document in TextEdit.") }
       return Outcome(.success, "Verified the requested text in a new unsaved TextEdit document.")
     case .createNote(let title, let body):
-      if try activity(.notes) == .closed {
-        try await bringForward(.notes, for: command, approval: "Open Notes to check the selected local folder?")
+      let closed = try activity(.notes) == .closed
+      if closed {
+        if selection != nil { try await reviewSelection(target: "Notes · On My Mac") }
+        let approval = selection == nil ? "Open Notes to check the selected local folder?" : nil
+        try await bringForward(.notes, for: command, approval: approval)
       }
-      let step = try prepare(.newNote(title + "\n" + body))
-      try await confirm(command.preview, target: step.target)
+      let step = try prepare(.newNote(body.map { Command.noteText(title: title, body: $0) }))
+      if selection != nil && !closed {
+        try await reviewSelection(target: step.target)
+      } else {
+        try await confirm(command.preview, target: step.target)
+      }
       // The confirmation may have brought the terminal to the front.
       try await bringForward(.notes, for: command)
-      try await decide(command, facts: [.active, .localFolder, .newNoteMenu], options: [.newNote])
-      try await perform(step, action: .newNote)
-      return Outcome(.success, "Verified one new local note with the requested title and text.")
+      let action: UIAction = body == nil ? .blankNote : .newNote
+      try await decide(command, facts: [.active, .localFolder, .newNoteMenu], options: [action])
+      try await perform(step, action: action)
+      if body == nil { return Outcome(.success, "A new blank note is ready in Notes.") }
+      return Outcome(.success, title == nil ? "Verified one new local note." : "Verified one new local note with the requested title and text.")
+    default: throw AgentError(.invalidInput, "Choose a new note or a new TextEdit document.")
     }
   }
 
@@ -343,15 +576,22 @@ public struct RunLimits {
     try await perform(step, action: action)
   }
 
-  private func confirm(_ preview: String, target: String) async throws {
+  private func verifyForeground() throws {
+    if let app = requiredForeground {
+      try observe("get_state") { try computer.verifySpokenTarget(app) }
+    }
+  }
+
+  private func confirm(_ preview: String, target: String, requireReview: Bool = false) async throws {
     try checkTime()
-    if autoApprove {
+    if autoApprove && !requireReview {
       trace("auto_approved")
     } else {
       trace("approval")
       guard try await approve(preview, target) else { throw AgentError(.denied, "Approval declined.") }
     }
     try checkTime()
+    try verifyForeground()
   }
 
   private func prepare(_ change: Change) throws -> PreparedStep {
@@ -538,6 +778,7 @@ public struct RunLimits {
     var current = action
     steps: while true {
       // Never change state if there is no budget left to verify that change.
+      try verifyForeground()
       try charge(current.rawValue, reserving: current.requiredNextAction == nil ? 1 : 3)
       let end = ContinuousClock.now.advanced(by: limits.step)
       changeAttempts += 1

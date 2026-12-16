@@ -190,4 +190,13 @@ struct PlannerTests {
       #expect(!requested.matchesSafariNavigation(changed))
     }
   }
+
+  @Test func aRelatedReadIsNotAValidOutcomeForAnUnsupportedRequest() async {
+    for (speech, suggestion) in [("Play a song in Notes", Route.inspectUI), ("Count my apps by size", .listApps),
+                                 ("Underline a word in TextEdit", .showFind), ("Summarize my calendar", .inspectUI)] {
+      await #expect(throws: AgentError.self) {
+        try await Planner.plan(speech, model: FakeModel(route: suggestion), dictated: true)
+      }
+    }
+  }
 }

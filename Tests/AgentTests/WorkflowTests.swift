@@ -304,4 +304,14 @@ private struct ProposedTask: TaskPlanner {
     #expect(!outcome.partial)
     #expect(computer.actions.isEmpty)
   }
+
+  @Test func aSpokenQuestionAboutACapabilityCannotLaunchApps() async {
+    let model = ProposedTask(goals: ["openCalculator", "openTextEdit"])
+    for question in ["Is it possible to open Calculator and TextEdit?",
+                     "Could I open Calculator and TextEdit?", "Show me how to open Calculator and TextEdit."] {
+      await #expect(throws: AgentError.self, "\(question)") {
+        try await Planner.plan(question, model: model, dictated: true)
+      }
+    }
+  }
 }

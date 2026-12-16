@@ -1,10 +1,57 @@
+import AppKit
 import Darwin
 import Foundation
+
+/// Keep only a window reference, never its title, selection or contents.
+package struct AgentPromptSource: Equatable {
+  package let processID: pid_t
+  let window: AXUIElement?
+
+  package func isSameWindow(as other: Self?) -> Bool {
+    window != nil && self == other
+  }
+
+  package static func capture() -> Self? {
+    guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier else { return nil }
+    let app = AXUIElementCreateApplication(pid)
+    let window = AXUIElementSetMessagingTimeout(app, 0.02) == .success ? app.get(Ax.focusedWindowAttr) : nil
+    return Self(processID: pid, window: window)
+  }
+}
+
+/// Never retain a list of visited apps. The source must still be the last
+/// observed foreground application when the shortcut is pressed.
+struct AgentRecentApps<App: Equatable> {
+  private var last: App?
+  private var current: App?
+
+  mutating func activated(_ app: App) {
+    guard app != current else { return }
+    last = current
+    current = app
+  }
+
+  func previous(before app: App) -> App? { current == app ? last : nil }
+  mutating func clear() { self = Self() }
+}
+
+struct AgentButtonOffer {
+  let source: AgentPromptSource
+  let labels: [String]
+  var shownAt: ContinuousClock.Instant = .now
+  static let lifetime: Int = 30
+
+  func buttons(in current: AgentPromptSource?, at now: ContinuousClock.Instant = .now) -> [String] {
+    guard source.isSameWindow(as: current), now < shownAt.advanced(by: .seconds(Self.lifetime)) else { return [] }
+    return labels
+  }
+}
 
 /// One local helper per utterance. Only fixed options go in the process list.
 /// The app and helper exchange bounded, newline-delimited JSON over private pipes.
 @MainActor public final class AgentPromptSession {
   public enum Event: Codable, Equatable, Sendable {
+    case buttons(title: String, labels: [String])
     case approval(target: String, preview: String)
     case choose(target: String, labels: [String])
     case finished(status: String, message: String, details: [String])
@@ -19,6 +66,7 @@ import Foundation
     FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("bin/kbdcmd-agent")
   }
 
+  private let spokenText: String
   private let process = Process()
   private let channel: AgentPromptChannel
   private var pending: Event?
@@ -30,18 +78,37 @@ import Foundation
     try await self.init(prompt: prompt, executable: Self.installedExecutable, autoApprove: autoApprove)
   }
 
-  init(prompt: String, executable: URL, fixture: String? = nil, autoApprove: Bool = false) async throws {
+  public static func preview(_ speech: String, routines: [AgentRoutine] = []) async throws -> String {
+    let command: String
+    switch try AgentUtterance(speech, routines: routines) {
+    case .routines(let names): return names.isEmpty ? "No routines saved yet." : names.joined(separator: "\n")
+    case .task(let action, _): command = action
+    }
+    if let action = AgentWorkspaceAction(command) { return action.preview }
+    let session = try await AgentPromptSession(prompt: command, executable: installedExecutable, previewOnly: true)
+    defer { session.stop() }
+    guard case .finished(let status, let message, _) = try await session.next() else { throw Failure.unavailable }
+    guard status == "preview" else { throw AgentRoutineError(message) }
+    return message
+  }
+
+  init(prompt: String, executable: URL, fixture: String? = nil, autoApprove: Bool = false,
+       source: AgentPromptSource? = nil, numberedButtons: [String] = [], previousPID: pid_t? = nil,
+       previewOnly: Bool = false) async throws {
     let request = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !request.isEmpty, request.utf8.count <= 2_048, !request.contains(where: \.isNewline),
       request.rangeOfCharacter(from: .controlCharacters) == nil
     else { throw Failure.invalidPrompt }
     try Task.checkCancellation()
+    spokenText = request
     let input = Pipe()
     let output = Pipe()
     channel = AgentPromptChannel(reader: output.fileHandleForReading, writer: input.fileHandleForWriting)
     process.executableURL = executable
     var arguments = ["--dictation"]
-    if autoApprove { arguments.append("--auto-approve") }
+    if let source { arguments += ["--source-pid", String(source.processID)] }
+    if previewOnly { arguments.append("--dry-run") }
+    else if autoApprove { arguments.append("--auto-approve") }
     if let fixture { arguments += ["--planner", "rules", "--fixture", fixture] }
     process.arguments = arguments
     process.standardInput = input
@@ -53,10 +120,16 @@ import Foundation
       let version = try await channel.receive(String.self, until: .now.advanced(by: .seconds(5)))
       guard version == AgentPromptChannel.version, .now < deadline else { throw Failure.unavailable }
       try Task.checkCancellation()
-      try channel.send(request)
+      // The helper has pinned its own AX window before sending the greeting.
+      // Recheck the window from shortcut-down before handing it the request.
+      if let source, !source.isSameWindow(as: AgentPromptSource.capture()) { throw Failure.windowChanged }
+      let payload = AgentPromptChannel.Request(prompt: request, buttons: numberedButtons, previousPID: previousPID)
+      if numberedButtons.isEmpty && payload.previousPID == nil { try channel.send(request) }
+      else { try channel.send(payload) }
     } catch {
       stop()
       try Task.checkCancellation()
+      if case Failure.windowChanged = error { throw Failure.windowChanged }
       throw Failure.unavailable
     }
   }
@@ -64,7 +137,19 @@ import Foundation
   public func next() async throws -> Event {
     while true {
       let event = try await channel.receive(Event.self, until: deadline)
-      if case .finished = event { finished = true }
+      if case .buttons = event { finished = true }
+      if case .finished(let status, let message, let details) = event {
+        finished = true
+        // Keep the recognized phrase in this overlay. Do not copy it into
+        // diagnostics, process arguments or the helper's error responses.
+        if ["unsupported", "invalid_input", "ambiguous_target"].contains(status) {
+          pending = nil
+          let reason = message.replacingOccurrences(of: #" (?:See|Use) --help .+$"#, with: "", options: .regularExpression)
+          return .finished(status: status, message: reason, details: details + [
+            "I heard “\(spokenText)”", "Try “What can I say?” or “What can I click here?”"
+          ])
+        }
+      }
       if cancelling && !finished { continue }
       pending = event
       return event
@@ -102,10 +187,11 @@ import Foundation
   }
 
   enum Failure: LocalizedError {
-    case invalidPrompt, unavailable, interrupted
+    case invalidPrompt, unavailable, interrupted, windowChanged
     var errorDescription: String? {
       switch self {
       case .invalidPrompt: "Speak one command on a single line, up to 2,048 bytes."
+      case .windowChanged: "The active window changed. Try again with the same window in front."
       case .unavailable: "Run make agent-install in the Kbdcmd project to install or update the agent."
       case .interrupted: "Lost contact with kbdcmd-agent. Check the result before retrying. Run make agent-install to update the helper."
       }
@@ -114,6 +200,35 @@ import Foundation
 }
 
 @MainActor package final class AgentPromptChannel {
+  /// Older callers send a plain string. Only the next shortcut after a
+  /// numbered list supplies labels, kept separate from the spoken text.
+  package struct Request: Codable, Sendable {
+    package let prompt: String
+    package let buttons: [String]
+
+    package let previousPID: pid_t?
+
+    init(prompt: String, buttons: [String], previousPID: pid_t? = nil) {
+      // Only a switch-back request needs this optional context. The helper
+      // identifies the app independently and never interprets a PID as text.
+      let back = #"(?i)\A(?:(?:hey|okay|ok),? )?(?:(?:can|could|would|will) you,? |i(?:['’]d like| want) (?:you )?to )?(?:please,? )?(?:(?:switch|go|take me) (?:back )?to (?:the |my )?(?:last|previous) (?:app|application)|switch back)[.?!]?\z"#
+      self.previousPID = prompt.range(of: back, options: .regularExpression) == nil ? nil : previousPID
+      self.prompt = prompt
+      self.buttons = buttons
+    }
+
+    package init(from decoder: Decoder) throws {
+      if let text = try? decoder.singleValueContainer().decode(String.self) {
+        self.init(prompt: text, buttons: [])
+      } else {
+        let payload = try decoder.container(keyedBy: CodingKeys.self)
+        try self.init(prompt: payload.decode(String.self, forKey: .prompt),
+                      buttons: payload.decode([String].self, forKey: .buttons),
+                      previousPID: payload.decodeIfPresent(pid_t.self, forKey: .previousPID))
+      }
+    }
+  }
+
   package static let version = "kbdcmd-agent/dictation/1"
   fileprivate let reader: FileHandle
   fileprivate let writer: FileHandle

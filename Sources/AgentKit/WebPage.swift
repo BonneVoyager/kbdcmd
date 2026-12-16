@@ -78,11 +78,45 @@ public struct PageSummary {
   let origin: String
   let items: [String]
   let truncated: Bool
+  let controls: [(role: PageRole, state: ButtonTarget.State)]
+
+  func answer(_ question: VoiceGuide.PageQuestion, in app: AgentApp) -> Outcome {
+    switch question {
+    case .commands: return suggestions(in: app)
+    case .site: return Outcome(.success, "You’re on \(origin).")
+    case .links:
+      let names = controls.compactMap { role, state -> String? in
+        guard role == .link, let name = state.label, VoiceGuide.safeLabel(name) else { return nil }
+        return name
+      }
+      let message = names.isEmpty ? "No readable link labels found on \(origin)." : "Links on \(origin)"
+      return Outcome(.success, message, partial: truncated || names.count > 12, items: Array(names.prefix(12)))
+    }
+  }
+
+  private func suggestions(in app: AgentApp) -> Outcome {
+    var phrases: [String] = []
+    if !truncated {
+      for (role, state) in controls where state.enabled == true {
+        if role == .searchField {
+          if controls.filter({ $0.role == .searchField }).count == 1 {
+            phrases.append("Type project updates into the search box in Brave")
+          }
+        } else if let label = state.label, VoiceGuide.safeLabel(label),
+                  controls.filter({ ButtonTarget.matches($0.state.label, label) }).count == 1,
+                  (try? PageAction.click(label, role: role).validate(in: app)) != nil {
+          phrases.append("Click the \(label) \(role.rawValue) on this page")
+        }
+      }
+    }
+    let message = phrases.isEmpty ? "No unique, supported controls found on \(origin)." : "Try saying these on \(origin)"
+    return Outcome(.success, message, partial: truncated, items: Array(phrases.prefix(12)))
+  }
 }
 
 /// Avoid loading the names and destinations of every link on a long page
 /// when the only requested operation is filling a search field.
-package enum PageRead {
+public enum PageRead {
   case overview, searchFields, buttonsAndLinks, address
 
   package func includes(input: Bool) -> Bool {
@@ -169,7 +203,8 @@ package struct PageSnapshot<Node: Hashable> {
       throw AgentError(.unsupported, "No matching page control was exposed.")
     }
     return PageSummary(identity: identity, origin: origin, items: found.prefix(InterfaceSummary.limit).map(\.description),
-                       truncated: truncated || found.count > InterfaceSummary.limit)
+                       truncated: truncated || found.count > InterfaceSummary.limit,
+                       controls: found.prefix(InterfaceSummary.limit).map { ($0.role, $0.state) })
   }
 
   static var incomplete: AgentError {

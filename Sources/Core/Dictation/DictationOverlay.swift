@@ -37,11 +37,26 @@ final class DictationOverlayController: @unchecked Sendable {
   let model = DictationOverlayModel()
   private var panel: NSPanel?
   private var pendingTranscript: String?
+  private var buttonOffer: AgentButtonOffer?
+
+  var isReviewingAgent: Bool {
+    switch model.phase {
+    case .agent(.response(.approval)), .agent(.response(.choose)): true
+    default: false
+    }
+  }
+
+  func takeButtonLabels(in source: AgentPromptSource?) -> [String] {
+    defer { buttonOffer = nil }
+    guard case .agent(.response(.buttons)) = model.phase else { return [] }
+    return buttonOffer?.buttons(in: source) ?? []
+  }
 
   private init() {}
 
   func show(phase: DictationOverlayModel.Phase = .listening, isAgentPrompt: Bool = false) {
     pendingTranscript = nil
+    buttonOffer = nil
     model.isAgentPrompt = isAgentPrompt
     model.pausedForAgent = false
     model.phase = phase
@@ -54,6 +69,7 @@ final class DictationOverlayController: @unchecked Sendable {
 
   func hide() {
     pendingTranscript = nil
+    buttonOffer = nil
     model.cancelAgent = nil
     model.answerAgent = nil
     panel?.orderOut(nil)
@@ -70,12 +86,13 @@ final class DictationOverlayController: @unchecked Sendable {
   }
 
   func showAgent(
-    _ state: AgentPromptOverlay.State, cancel: (@MainActor () -> Void)? = nil,
+    _ state: AgentPromptOverlay.State, source: AgentPromptSource? = nil, recognizedText: String? = nil,
+    cancel: (@MainActor () -> Void)? = nil,
     answer: (@MainActor (AgentPromptSession.Answer) -> Void)? = nil
   ) {
     pendingTranscript = nil
     model.isAgentPrompt = true
-    model.preview = ""
+    model.preview = recognizedText ?? ""
     model.sessionID &+= 1
     let id = model.sessionID
     model.cancelAgent = cancel
@@ -85,6 +102,13 @@ final class DictationOverlayController: @unchecked Sendable {
     }
     model.phase = .agent(state)
     present(interactive: true)
+    if case .response(.buttons(_, let labels)) = state, let source {
+      buttonOffer = AgentButtonOffer(source: source, labels: labels)
+      DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(AgentButtonOffer.lifetime)) { [weak self] in
+        guard let self, self.model.sessionID == id else { return }
+        self.hide()
+      }
+    }
     if case .response(.finished(let status, _, let details)) = state,
       details.isEmpty && ["success", "denied", "cancelled"].contains(status) {
       DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
@@ -236,7 +260,7 @@ struct DictationOverlayView: View {
   private var content: some View {
     switch model.phase {
     case .agent(let state):
-      AgentPromptOverlay(state: state, cancel: model.cancelAgent ?? onDismiss,
+      AgentPromptOverlay(state: state, recognizedText: model.preview, cancel: model.cancelAgent ?? onDismiss,
                          answer: model.answerAgent)
         .id(model.sessionID)
     case .listening where model.pausedForAgent:
@@ -374,7 +398,7 @@ struct DictationOverlayView: View {
   private var transcriptContent: Text {
     let text = model.preview
     if text.isEmpty {
-      let hint = model.isAgentPrompt ? "Speak a command. Release to send." : "Speak to dictate."
+      let hint = model.isAgentPrompt ? "Try “What can I say?”" : "Speak to dictate."
       return Text(isTranscribing ? "" : hint).foregroundStyle(.secondary)
     }
     return Text(text).foregroundStyle(.primary)

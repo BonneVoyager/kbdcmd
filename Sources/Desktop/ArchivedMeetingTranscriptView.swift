@@ -8,8 +8,10 @@ struct ArchivedMeetingTranscript: Identifiable {
   var entry: MeetingTranscriptArchive.Entry
   let data: Data
   let text: String
+  let summarizeOnOpen: Bool
 
-  init(entry: MeetingTranscriptArchive.Entry, data: Data) {
+  init(entry: MeetingTranscriptArchive.Entry, data: Data, summarizeOnOpen: Bool = false) {
+    self.summarizeOnOpen = summarizeOnOpen
     self.entry = entry
     self.data = data
     text = String(decoding: data, as: UTF8.self)
@@ -38,6 +40,7 @@ struct ArchivedMeetingTranscriptView: View {
   @ViewState private var download: ArchiveTranscriptExport?
   @ViewState private var page: Page = .transcript
   @ViewState private var summaryState: SummaryState = .idle
+  @ViewState private var handledSummaryRequest = false
   @ViewState private var sources: [MeetingSummarySource] = []
   @ViewState private var transcriptJump: ArchivedTranscriptJump?
   @ViewState private var editingTitle = false
@@ -91,6 +94,11 @@ struct ArchivedMeetingTranscriptView: View {
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity)
     .modifier(ArchiveTranscriptExporter(document: $download))
+    .onAppear {
+      guard transcript.summarizeOnOpen, !handledSummaryRequest else { return }
+      handledSummaryRequest = true
+      startSummary()
+    }
     .task(id: requestID) {
       if let requestID {
         await generateSummary(id: requestID)

@@ -1,9 +1,265 @@
+import ApplicationServices
 import Foundation
 import Testing
 
 @testable import Core
 
 @MainActor struct AgentPromptSetupTests {
+  @Test func spokenMeetingSummaryStaysInTheArchiveAndRespectsApproval() async throws {
+    for speech in ["Give me a summary of my last meeting.", "Summarise the latest saved transcript.",
+                   "Please summarize my most recent meeting transcript."] {
+      let action = try #require(AgentWorkspaceAction(speech))
+      var performed = 0
+      for preview in [true, false] {
+        let result = try await action.run(preview: preview, autoApprove: false, approve: { message in
+          #expect(message.contains("Apple Intelligence"))
+          return false
+        }, perform: { _ in performed += 1; return nil })
+        guard case .finished(let status, _, _) = result else { Issue.record("Missing summary outcome"); continue }
+        #expect(status == (preview ? "preview" : "denied"))
+      }
+      #expect(performed == 0)
+      _ = try await action.run(preview: false, autoApprove: false, approve: { _ in true },
+                               perform: { _ in performed += 1; return nil })
+      #expect(performed == 1)
+    }
+    for speech in ["Summarize this meeting.", "Summarize my last meeting and email it.", "Summarize my next meeting."] {
+      #expect(AgentWorkspaceAction(speech) == nil)
+    }
+  }
+
+  @Test func spokenRoutineReferencesRespectTheFullNameAndNeverGuess() throws {
+    let a = AgentRoutine(name: "Writing setup", command: "Open Notes")
+    let b = AgentRoutine(name: "My writing setup", command: "Open TextEdit")
+    for speech in ["Run my writing setup routine.", "Start the writing setup routine.", "Run the writing setup."] {
+      #expect(try AgentUtterance(speech, routines: [a]) == .task("Open Notes", preview: false))
+    }
+    #expect(try AgentUtterance("What routines do I have?", routines: [a]) == .routines(["Run Writing setup"]))
+    #expect(try AgentUtterance("Preview run my writing setup.", routines: [a,b]) == .task("Open TextEdit", preview: true))
+    #expect(throws: AgentRoutineError.self) { try AgentUtterance("Run my writing setup and send it.", routines: [a]) }
+    #expect(try AgentUtterance("Start a five minute timer.", routines: [a]) == .task("Start a five minute timer.", preview: false))
+  }
+
+  @Test func spokenTimerFractionsHaveToBeCompleteAndUnambiguous() throws {
+    for (speech, seconds) in [("Set a timer for a minute and a half.", 90),
+                              ("Start a timer for an hour and a half.", 5400),
+                              ("Set a timer for two and a half minutes.", 150),
+                              ("Set a timer for half a minute.", 30)] {
+      #expect(AgentWorkspaceAction(speech) == .timer(.start(seconds)))
+    }
+    for speech in ["Start a timer for a second and a half.", "Set a timer for 12 hours and a half.",
+                   "Set a timer for half a minute then open Notes.", "Set a timer for one and a half."] {
+      #expect(AgentWorkspaceAction(speech) == nil)
+    }
+  }
+
+  @Test func settingsPreviewUsesTheSameLocalRoutineAsTheSpokenShortcut() async throws {
+    let routine = AgentRoutine(name: "Coffee break", command: "Set a timer for five minutes")
+    let routines = [routine]
+    #expect(try await AgentPromptSession.preview("Run coffee break.", routines: routines) == AgentWorkspaceAction(routine.command)?.preview)
+    #expect(try await AgentPromptSession.preview("List my routines", routines: routines) == "Run Coffee break")
+    #expect(try await AgentPromptSession.preview("Preview, open live transcribe", routines: routines) == AgentWorkspaceAction("Open Live Transcribe")?.preview)
+    await #expect(throws: (any Error).self) {
+      _ = try await AgentPromptSession.preview("Run coffee break then send an email", routines: routines)
+    }
+  }
+
+  @Test func aSpokenTimerIsBoundedAndNeedsACompleteRequest() async throws {
+    let prompts = [("Start a timer for 20 minutes.", 1200), ("Set a five-minute timer.", 300),
+                   ("Set a timer for twenty five minutes.", 1500), ("Please start a timer for a minute.", 60),
+                   ("Start a timer for one hour and ten minutes.", 4200),
+                   ("Start a timer for 3 minutes 45 seconds.", 225), ("Set a timer for half an hour.", 1800)]
+    for (speech, seconds) in prompts {
+      let command = try #require(AgentWorkspaceAction(speech))
+      #expect(command == .timer(.start(seconds)))
+      let preview = try await command.run(preview: true, autoApprove: true, approve: { _ in
+        Issue.record("No approval for preview"); return false
+      }, perform: { _ in
+        Issue.record("Starting a timer in preview")
+        return nil
+      })
+      guard case .finished("preview", let message, _) = preview else { Issue.record("Expected preview"); continue }
+      #expect(message.contains("Kbdcmd"))
+    }
+    for speech in ["Do not start a timer.", "Start a timer.", "Start a timer for 3.", "Set a timer for 3.5 minutes.",
+                   "Start a timer for 2 minutes and open Notes.", "Cancel the timer in Clock.", "Start a timer for 0 seconds.",
+                   "Set a timer for ten minutes and seven minutes.", "Set a timer for twenty days."] {
+      #expect(AgentWorkspaceAction(speech) == nil)
+    }
+    #expect(AgentWorkspaceAction("How much time is left on my timer?") == .timer(.status))
+    #expect(AgentWorkspaceAction("Pause my timer.") == .timer(.pause))
+    #expect(AgentWorkspaceAction("Resume the timer.") == .timer(.resume))
+    #expect(AgentWorkspaceAction("Cancel the timer.") == .timer(.cancel))
+  }
+
+  @Test func timersCannotSilentlyOverwriteEachOtherAndOnlyFinishOnce() throws {
+    let start = ContinuousClock.now
+    var clock = AgentCountdown()
+    #expect(throws: (any Error).self) { try clock.perform(.pause, at: start) }
+    #expect(try clock.perform(.start(90), at: start).contains("1:30"))
+    #expect(throws: (any Error).self) { try clock.perform(.start(50), at: start + .seconds(1)) }
+    #expect(try clock.perform(.status, at: start + .milliseconds(1500)).contains("1:29"))
+    #expect(try clock.perform(.pause, at: start + .seconds(15)).contains("1:15"))
+    #expect(clock.deadline == nil)
+    #expect(try clock.perform(.resume, at: start + .seconds(40)).contains("1:15"))
+    #expect(clock.deadline == start + .seconds(115))
+    let oldDeadline = clock.finishIfDue(at: start + .seconds(90))
+    #expect(!oldDeadline)
+    let firstExpiry = clock.finishIfDue(at: start + .seconds(116))
+    #expect(firstExpiry)
+    let duplicateExpiry = clock.finishIfDue(at: start + .seconds(117))
+    #expect(!duplicateExpiry)
+    #expect(clock.state == .finished)
+    _ = try clock.perform(.cancel, at: start + .seconds(118))
+    #expect(clock.state == .idle)
+    _ = try clock.perform(.start(60), at: start + .seconds(120))
+    _ = try clock.perform(.cancel, at: start + .seconds(130))
+    let afterCancellation = clock.finishIfDue(at: start + .seconds(200))
+    #expect(!afterCancellation)
+    #expect(clock.state == .idle)
+  }
+
+  @Test func spokenKbdcmdNavigationIsExactAndPreviewsAndDenialsNeverOpenMeetings() async throws {
+    let prompts: [(String, AgentWorkspaceAction)] = [
+      ("Open Kbdcmd Settings.", .settings), ("Take me to Live Transcribe.", .liveTranscribe),
+      ("Go to the Transcripts tab.", .transcripts), ("Open my most recent transcript.", .latestTranscript),
+      ("Please open the latest transcript.", .latestTranscript), ("Show my last recording in Kbdcmd.", .latestTranscript)
+    ]
+    for (speech, target) in prompts {
+      let command = try #require(AgentWorkspaceAction(speech))
+      #expect(command == target)
+      var approvals = 0
+      var opened: [AgentWorkspaceAction] = []
+      func attempt(_ preview: Bool, _ approved: Bool) async throws -> AgentPromptSession.Event {
+        try await command.run(preview: preview, autoApprove: false, approve: { _ in
+          approvals += 1
+          return approved
+        }) { action in
+          opened.append(action)
+          return nil
+        }
+      }
+      guard case .finished("preview", let summary, _) = try await attempt(true, true) else {
+        Issue.record("Missing preview"); continue
+      }
+      #expect(summary.contains("Kbdcmd") && opened.isEmpty && approvals == 0)
+      if target == .latestTranscript || target == .transcripts {
+        guard case .finished("denied", _, _) = try await attempt(false, false) else {
+          Issue.record("Expected an approval"); continue
+        }
+        #expect(opened.isEmpty && approvals == 1)
+      }
+      _ = try await attempt(false, true)
+      #expect(opened == [target])
+    }
+    for speech in ["Open Settings.", "Open System Settings.", "Don't open the last transcript.",
+                   "Open my most recent transcript and email it.", "Open Notes and open the latest transcript.",
+                   "Start Live Transcribe.", "Search transcripts for budget."] {
+      #expect(AgentWorkspaceAction(speech) == nil)
+    }
+  }
+
+  @Test func openingTheLatestMeetingStopsWhenTheMostRecentTimeIsAmbiguous() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let archive = MeetingTranscriptArchive(directory: directory)
+    await #expect(throws: (any Error).self) { try await archive.latestForVoice() }
+    let instant = Date(timeIntervalSince1970: 1_755_600_000)
+    _ = try await archive.save(id: UUID(), applicationName: "Zoom", startedAt: instant, duration: 35, text: "Text")
+    let opened = try await archive.latestForVoice()
+    #expect(opened.entry.startedAt == instant && opened.data == Data("Text".utf8))
+    _ = try await archive.save(id: UUID(), applicationName: "Brave", startedAt: instant, duration: 35, text: "Other")
+    await #expect(throws: (any Error).self) { try await archive.latestForVoice() }
+  }
+
+  @Test func spokenPreviewsNeverRunWhenDictationAddsPunctuation() throws {
+    let writing = AgentRoutine(name: "Writing setup", command: "Open Notes and TextEdit side by side")
+    for words in ["Preview, run writing setup.", "Preview. Run writing setup!", "Please preview: Run writing setup."] {
+      #expect(try AgentUtterance(words, routines: [writing]) == .task(writing.command, preview: true))
+    }
+    #expect(try AgentUtterance("Please, run writing setup.", routines: [writing]) == .task(writing.command, preview: false))
+    #expect(try AgentUtterance("Please list my routines.", routines: [writing]) == .routines(["Run Writing setup"]))
+    #expect(try AgentUtterance("Preview: Search Notes for Run.", routines: []) == .task("Search Notes for Run.", preview: true))
+    #expect(try AgentUtterance("Open Preview.", routines: []) == .task("Open Preview.", preview: false))
+    #expect(throws: (any Error).self) { try AgentUtterance("Preview.", routines: []) }
+  }
+
+  @Test func routinesAreLocalExactWholeUtterancesAndNeverExpandOrdinaryDictation() throws {
+    let suite = "test.kbdcmd.routines." + UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let store = AgentRoutineStore(defaults: defaults)
+    let name = "Writing setup"
+    let action = "Open Notes and TextEdit side by side"
+    let routine = AgentRoutine(name: name, command: action)
+    try store.save(routine)
+    let reloaded = AgentRoutineStore(defaults: defaults)
+    #expect(reloaded.routines == [routine])
+    #expect(try AgentUtterance("Run WRITING setup.", routines: reloaded.routines) == .task(action, preview: false))
+    #expect(try AgentUtterance("Preview run writing setup", routines: store.routines) == .task(action, preview: true))
+    #expect(try AgentUtterance("Preview search Notes for coffee.", routines: []) == .task("search Notes for coffee.", preview: true))
+    #expect(try AgentUtterance("List my routines.", routines: store.routines) == .routines(["Run Writing setup"]))
+    #expect(try AgentUtterance("Don't run writing setup.", routines: store.routines) == .task("Don't run writing setup.", preview: false))
+    for speech in ["Run Writing.", "Run writing setup and send it.", "Run writing setup then open Safari"] {
+      #expect(throws: (any Error).self) { try AgentUtterance(speech, routines: store.routines) }
+    }
+    for (name, task) in [("WRITING   SETUP", "Open Maps"), ("", action), ("Nested", "Run writing setup"),
+                         ("Other", "Preview this"), ("Bad", action + "\nOpen Calculator")] {
+      #expect(throws: (any Error).self) { try store.save(.init(name: name, command: task)) }
+    }
+    var shortcut = FnStateMachine()
+    _ = shortcut.handle(.fnDown, at: 0)
+    _ = shortcut.handle(.holdTimerFired, at: 1)
+    _ = shortcut.handle(.fnUp, at: 1.1)
+    #expect(shortcut.delivery(for: "Run writing setup.", mode: .type, replacements: .empty) == .insert("Run writing setup.", .type))
+    try store.delete(routine)
+    #expect(AgentRoutineStore(defaults: defaults).routines.isEmpty)
+    #expect(throws: (any Error).self) { try AgentUtterance("Run Writing setup", routines: store.routines) }
+  }
+
+  @Test func previousAppOnlyRefersToTheLastDistinctActivationAndExpiresOnReset() throws {
+    var history = AgentRecentApps<Int>()
+    history.activated(10)
+    #expect(history.previous(before: 10) == nil)
+    history.activated(20)
+    history.activated(20)
+    #expect(history.previous(before: 20) == 10)
+    #expect(history.previous(before: 30) == nil)
+    history.activated(30)
+    #expect(history.previous(before: 30) == 20)
+    history.clear()
+    #expect(history.previous(before: 30) == nil)
+  }
+
+  @Test func privateChannelIncludesPreviousIdentityOnlyWhenRequested() throws {
+    let request = AgentPromptChannel.Request(prompt: "Switch to my previous app.", buttons: [], previousPID: 20)
+    let encoded = try JSONEncoder().encode(request)
+    let decoded = try JSONDecoder().decode(AgentPromptChannel.Request.self, from: encoded)
+    #expect(decoded.previousPID == 20)
+    let simple = AgentPromptChannel.Request(prompt: "Take a note that we need to order more coffee.", buttons: [], previousPID: 20)
+    #expect(simple.previousPID == nil)
+    let legacy = try JSONDecoder().decode(AgentPromptChannel.Request.self, from: Data(#"{"prompt":"Click number two","buttons":["Help","Back"]}"#.utf8))
+    #expect(legacy.previousPID == nil)
+  }
+
+  @Test func spokenChoicesAreBoundToOneWindowAndExpire() {
+    let active = AXUIElementCreateApplication(getpid())
+    let target = AgentPromptSource(processID: getpid(), window: active)
+    let changed = AgentPromptSource(processID: getpid(), window: AXUIElementCreateSystemWide())
+    let noWindow = AgentPromptSource(processID: getpid(), window: nil)
+    #expect(target.isSameWindow(as: target))
+    #expect(!target.isSameWindow(as: changed))
+    #expect(!target.isSameWindow(as: AgentPromptSource(processID: 1, window: active)))
+    #expect(!noWindow.isSameWindow(as: noWindow))
+    let start = ContinuousClock.now
+    let offer = AgentButtonOffer(source: target, labels: ["Play"], shownAt: start)
+    #expect(offer.buttons(in: target, at: start) == ["Play"])
+    #expect(offer.buttons(in: changed, at: start).isEmpty)
+    #expect(offer.buttons(in: nil, at: start).isEmpty)
+    #expect(offer.buttons(in: target, at: start.advanced(by: .seconds(30))).isEmpty)
+    #expect(AgentButtonOffer(source: noWindow, labels: ["Play"]).buttons(in: noWindow).isEmpty)
+  }
+
   @Test func spokenCommandsRequireApprovalUntilTheUserOptsIn() {
     let defaults = UserDefaults.standard
     let key = "dictation.autoApproveAgentCommands"
@@ -70,6 +326,31 @@ import Testing
 // Ordinary Core tests need neither the helper nor an Accessibility grant.
 @Suite(.enabled(if: ProcessInfo.processInfo.environment["KBDCMD_TEST_AGENT"] != nil))
 @MainActor struct AgentPromptTests {
+  @Test func settingsCanExplainAnImplicitTargetWithoutUsingALiveWindow() async throws {
+    let path = try #require(ProcessInfo.processInfo.environment["KBDCMD_TEST_AGENT"])
+    for (prompt, needsExample) in [("Count the words in my selection", true), ("Put this window on the left", true),
+                                    ("Open Notes", false), ("Start a timer for five minutes", false)] {
+      let session = try await AgentPromptSession(prompt: prompt, executable: URL(fileURLWithPath: path), previewOnly: true)
+      defer { session.stop() }
+      guard case .finished("preview", let message, _) = try await session.next() else {
+        Issue.record("No settings preview for \(prompt)"); continue
+      }
+      #expect(message.contains("Example with TextEdit in front") == needsExample, "\(message)")
+    }
+  }
+
+  @Test func aSpokenPreviewNeverActivatesAppsEvenWhenAutoApprovalIsEnabled() async throws {
+    let path = try #require(ProcessInfo.processInfo.environment["KBDCMD_TEST_AGENT"])
+    let preview = try await AgentPromptSession(prompt: "Open Notes and TextEdit side by side.",
+      executable: URL(fileURLWithPath: path), fixture: "denied", autoApprove: true, previewOnly: true)
+    defer { preview.stop() }
+    guard case .finished("preview", let steps, _) = try await preview.next() else {
+      Issue.record("A preview must stop before asking permission or touching the Mac")
+      return
+    }
+    #expect(steps.contains("Notes") && steps.contains("TextEdit") && steps.contains("on the right"))
+  }
+
   private func start(_ text: String, fixture: String, autoApprove: Bool = false) async throws -> AgentPromptSession {
     let path = try #require(ProcessInfo.processInfo.environment["KBDCMD_TEST_AGENT"])
     return try await AgentPromptSession(prompt: text, executable: URL(fileURLWithPath: path), fixture: fixture,
@@ -81,6 +362,40 @@ import Testing
     defer { session.stop() }
     let event = try await session.next()
     #expect(event == .finished(status: "success", message: "Notes is in front.", details: []))
+  }
+
+  @Test func spokenEditsShowBothVersionsEvenWithAutoApproval() async throws {
+    let session = try await start("Make the selection uppercase.", fixture: "selection", autoApprove: true)
+    defer { session.stop() }
+    guard case .approval(let app, let preview) = try await session.next() else {
+      Issue.record("Replacing a selection needs explicit review")
+      return
+    }
+    #expect(app.contains("TextEdit"))
+    #expect(preview.contains("The release notes are ready."))
+    #expect(preview.contains("THE RELEASE NOTES ARE READY."))
+    try session.answer(.approve(true))
+    guard case .finished("success", let message, let details) = try await session.next() else {
+      Issue.record("Expected an independently verified edit")
+      return
+    }
+    #expect(!message.contains("release notes") && details.isEmpty)
+  }
+
+  @Test func spokenActionUsesTheActiveWindowWithoutNamingAnApp() async throws {
+    let session = try await start("Center this window.", fixture: "player")
+    defer { session.stop() }
+    guard case .approval(let app, let preview) = try await session.next() else {
+      Issue.record("Expected the focused app and layout for review")
+      return
+    }
+    #expect(app.contains("Example Player"))
+    #expect(preview.contains("Center"))
+    try session.answer(.approve(true))
+    guard case .finished("success", _, _) = try await session.next() else {
+      Issue.record("Expected verified placement")
+      return
+    }
   }
 
   @Test func missingAccessibilityAccessShowsAppSetupGuidance() async throws {
@@ -224,5 +539,46 @@ import Testing
     let result = try await session.next()
     #expect(result == .finished(status: "cancelled", message: "Stopped at goal 2 of 2. Cancelled.",
                                 details: ["1. Notes is in front."]))
+  }
+
+  @Test func spokenHelpAndRecoveryDoNotPointToTheTerminal() async throws {
+    let help = try await start("What can I click here?", fixture: "player")
+    defer { help.stop() }
+    guard case .buttons(_, let examples) = try await help.next() else {
+      Issue.record("Expected numbered buttons in the result overlay")
+      return
+    }
+    #expect(examples == ["Play"])
+    let path = try #require(ProcessInfo.processInfo.environment["KBDCMD_TEST_AGENT"])
+    let select = try await AgentPromptSession(prompt: "Click number one.", executable: URL(fileURLWithPath: path),
+                                              fixture: "player", numberedButtons: examples)
+    defer { select.stop() }
+    guard case .approval(let app, let preview) = try await select.next() else {
+      Issue.record("A spoken number must still show the exact button before pressing it")
+      return
+    }
+    #expect(app.contains("Player"))
+    #expect(preview.contains("Play"))
+    try select.answer(.approve(false))
+    guard case .finished("denied", _, _) = try await select.next() else {
+      Issue.record("Declining a numbered button must cancel the action")
+      return
+    }
+    let expired = try await start("Click number one.", fixture: "player", autoApprove: true)
+    defer { expired.stop() }
+    guard case .finished("ambiguous_target", let instruction, _) = try await expired.next() else {
+      Issue.record("A spoken number must never fall back to a button or index")
+      return
+    }
+    #expect(instruction.contains("Show numbers"))
+    let bad = try await start("Do the impossible.", fixture: "player")
+    defer { bad.stop() }
+    guard case .finished(_, let message, let details) = try await bad.next() else {
+      Issue.record("Expected guidance for an unsupported request")
+      return
+    }
+    #expect(!message.contains("--help"))
+    #expect(details.contains { $0.contains("What can I say") })
+    #expect(details.contains { $0.contains("Do the impossible.") })
   }
 }

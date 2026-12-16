@@ -45,7 +45,7 @@ extension BoundIntent {
     return String(topic.dropFirst(4))
   }
 
-  func interpretGoal(with model: any GoalPlanner, submitSearch: Bool,
+  func interpretGoal(with model: any GoalPlanner, submitSearch: Bool, windowOnly: Bool = false,
                      onSuggestion: (Route) -> Void) async throws -> Plan? {
     let request = Planner.withoutSubmitQualifier(text)
     // A rationale can contain a negation without negating the request.
@@ -57,7 +57,7 @@ extension BoundIntent {
                                                    with: "", options: .regularExpression)
     guard request.utf8.count <= 512, values.count <= 1, !app.isBrave, app != .safari,
           purpose.allowsUnboundInference, rationale.allowsUnboundInference,
-          !purpose.matches(#".*(?:n['’]t\b|\b(?:avoid|stop|no|should|do I|can I|could I|would I|why|how|whether|when)\b).*"#),
+          !purpose.matches(#".*(?:n['’]t\b|\b(?:avoid|stop|no|should|do I|can I|could I|would I|why|how|whether|when|(?:did|have|has|had|was|were) (?:I|you|we|they|he|she|it))\b).*"#),
           !request.matches(#".*\b(?:and|then|also|but|after|before|while|otherwise)\b.*"#),
           !request.contains(";"), !NativeGoal.isSensitive(request) else { return nil }
     // Never inherit a target when the next clause appears to name a
@@ -65,7 +65,9 @@ extension BoundIntent {
     if inheritedApp, purpose.matches(#"In <app>, .*\b(?:in|using|from|within) (?!its |the |a |an ).+"#) {
       throw Self.unclear
     }
-    let search = request.matches(#".*\b(?:find|search|look up|look for|show|locate)\b.*"#)
+    // Implicit spoken searches have already been bound to literal words.
+    // A guessed topic must never be submitted to whichever app is in front.
+    let search = !windowOnly && request.matches(#".*\b(?:find|search|look up|look for|show|locate)\b.*"#)
       && request.matches(#".*\b(?:find|look up|about|containing|mentioning|matching|related to|for)\b.*"#)
       && !request.matches(#".*\b(?:menu|field|button|switch|control|checkbox|(?:find|search) (?:bar|box))\b.*"#)
     let change = purpose.matches(#".*\b(?:enable|disable|turn|make|switch|ensure|keep|set|want|need|use|change|select|choose|prefer|pick)\b.*"#)

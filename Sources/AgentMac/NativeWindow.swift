@@ -11,11 +11,16 @@ import Core
   private let caption: String?
   private let roles: Set<InterfaceSummary.Control.Role>
   private let runsSearch: Bool
+  private let browserScroll: BrowserScrollArea?
 
   init(_ view: ApplicationView, goal: NativeGoal) throws {
     self.view = view
     window = try view.window()
     caption = window.get(Ax.titleAttr)
+    if view.app == .safari || view.app.isBrave {
+      guard case .scroll = goal else { throw AgentError.stale }
+      browserScroll = try BrowserScrollArea(view: view, window: window)
+    } else { browserScroll = nil }
     if case .search(_, _, .run) = goal { runsSearch = true } else { runsSearch = false }
     roles = switch goal {
     case .adaptive:
@@ -27,6 +32,7 @@ import Core
     case .search, .showSearch: [.searchField, .textField, .button]
     case .fill, .read: [.textField]
     case .select: [.radioButton]
+    case .selectItem: [.radioButton, .row]
     case .choose: [.menuButton]
     case .toggle: [.toggle]
     case .selectRow: [.row]
@@ -46,12 +52,16 @@ import Core
 
   func elements(frontmost: Bool) throws -> [NativeElement<AXUIElement>] {
     try validate(frontmost: frontmost)
+    if let browserScroll {
+      let bar = try browserScroll.revalidated(in: view, window: window)
+      try validate(frontmost: frontmost)
+      return [Self.scrollBar(bar)]
+    }
     var result: [NativeElement<AXUIElement>] = []
     _ = try view.scanControls(in: window, includeRows: roles.contains(.row)) { element, role in
       guard roles.contains(role) else { return }
       if role == .scrollBar {
-        result.append(.init(element, role: role, label: "", enabled: element.get(Ax.enabledAttr) == true,
-                            writable: element.writableValue, position: element.scrollPosition))
+        result.append(Self.scrollBar(element))
         return
       }
       if role == .row {
@@ -148,10 +158,31 @@ import Core
     }
   }
 
-  func scroll(_ element: NativeElement<AXUIElement>, to position: Double) throws {
+  private static func scrollBar(_ element: AXUIElement) -> NativeElement<AXUIElement> {
+    .init(element, role: .scrollBar, label: "", enabled: element.get(Ax.enabledAttr) == true,
+          writable: element.writableValue, position: element.scrollPosition)
+  }
+
+  func scroll(_ element: NativeElement<AXUIElement>, to position: Double, byPage: Bool) throws {
     guard (0...1).contains(position), element.node.get(Ax.roleAttr) == kAXScrollBarRole,
-          element.node.scrollPosition == element.position else { throw AgentError.stale }
-    try set(kAXValueAttribute, of: element.node, to: NSNumber(value: position))
+          let original = element.position, element.node.scrollPosition == original else { throw AgentError.stale }
+    if byPage {
+      // A page is defined by the control, not a percentage of a document.
+      let subrole = position > original ? kAXIncrementPageSubrole : kAXDecrementPageSubrole
+      let targets = try element.node.uniqueElements(kAXChildrenAttribute, limit: 12, unavailable: "No page controls.")
+        .filter { $0.get(Ax.subroleAttr) == subrole && $0.get(Ax.roleAttr) == kAXButtonRole && $0.canPress }
+      guard targets.count == 1, let button = targets.first else {
+        throw AgentError(.unsupported, "This app doesn’t expose a page control. Try “Scroll down” or “Scroll up”.")
+      }
+      try view.press(button, in: window) {
+        try validate(frontmost: true)
+        guard button.element(kAXParentAttribute) == element.node, element.node.scrollPosition == original,
+              button.get(Ax.subroleAttr) == subrole else { throw AgentError.stale }
+        _ = try browserScroll?.revalidated(in: view, window: window)
+      }
+    } else {
+      try set(kAXValueAttribute, of: element.node, to: NSNumber(value: position))
+    }
   }
 
   func selection(of picker: NativeElement<AXUIElement>) throws -> String {
@@ -235,7 +266,9 @@ private extension AXUIElement {
           attribute(kAXMaxValueAttribute) as? Double == 1 else { return nil }
     return attribute(kAXValueAttribute) as? Double
   }
+}
 
+extension AXUIElement {
   func selection(for role: InterfaceSummary.Control.Role) -> Bool? {
     if role == .disclosure {
       guard get(Ax.roleAttr) == kAXDisclosureTriangleRole else { return nil }

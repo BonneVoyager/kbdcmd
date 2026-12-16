@@ -530,4 +530,43 @@ struct MeetingTranscriptArchiveTests {
     ]
     return line
   }
+
+  @Test func spokenLookupReturnsBoundedMatchingLinesWithTheirSavedTimestamps() async throws {
+    let directory = archiveDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let archive = MeetingTranscriptArchive(directory: directory)
+    let lines = "00:02 Speaker: Unrelated text\n00:20 You: Launch dates are confirmed.\n01:11 Speaker: Launch dates moved."
+    let time = DateInterval(start: start, duration: 86400)
+    for offset in [-1, 0, 86400] {
+      _ = try await archive.save(id: UUID(), applicationName: "Zoom", startedAt: start.addingTimeInterval(Double(offset)),
+        duration: 90, text: lines, title: "Sprint \(offset)")
+    }
+    let hits = try await archive.mentions(of: "launch dates", during: time)
+    #expect(hits.matches.map(\.title) == ["Sprint 0", "Sprint 0"])
+    #expect(hits.matches.map(\.line) == ["00:20 You: Launch dates are confirmed.", "01:11 Speaker: Launch dates moved."])
+    #expect(!hits.partial)
+    let limited = try await archive.mentions(of: "launch dates", during: nil)
+    #expect(limited.matches.count == 5)
+    #expect(limited.matches.first?.title == "Sprint 86400")
+    #expect(limited.partial)
+    _ = try await archive.save(id: UUID(), applicationName: "Notes", startedAt: start, duration: 80,
+      text: "02:30 Speaker: " + String(repeating: "abc ", count: 250) + "invoice requested " + String(repeating: "xyz ", count: 100))
+    let excerpt = try #require(try await archive.mentions(of: "invoice", during: nil).matches.first?.line)
+    #expect(excerpt.contains("02:30") && excerpt.contains("invoice") && excerpt.count < 240)
+  }
+
+  @Test func spokenListingUsesNewestFirstAndExcludesTheNextDay() async throws {
+    let directory = archiveDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let archive = MeetingTranscriptArchive(directory: directory)
+    #expect(try await archive.recent(limit: 1, during: nil).isEmpty)
+    for offset in [1, 100, -1, 0, 900] {
+      _ = try await archive.save(id: UUID(), applicationName: "Zoom", startedAt: start.addingTimeInterval(Double(offset)),
+        duration: 30, text: "Not returned with a list of titles.", title: "Test \(offset)")
+    }
+    let time = DateInterval(start: start, duration: 100)
+    let results = try await archive.recent(limit: 4, during: time)
+    #expect(results.map(\.displayTitle) == ["Test 1", "Test 0"])
+    #expect(try await archive.recent(limit: 1, during: nil).first?.displayTitle == "Test 900")
+  }
 }

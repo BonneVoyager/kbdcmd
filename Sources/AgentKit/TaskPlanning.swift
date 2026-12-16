@@ -68,6 +68,11 @@ private struct GoalCatalog {
       let tag = app.rawValue.replacingOccurrences(of: " ", with: "")
       let scope = clauses.filter { $0.mentions(app.rawValue) }.joined(separator: " ")
       if app == .finder, scope.matches(#".*\b(?:folder|files?|items|contents|filenames)\b.*"#) {
+        // A named folder or file filter requires its own bound action. Listing
+        // whatever Finder currently shows cannot satisfy that request.
+        guard scope.matches(#".*\b(?:current|visible|active) finder folder\b.*"#),
+              !scope.matches(#".*\b(?:pdfs?|images?|audio|videos?|spreadsheets?|presentations?|downloads|documents|desktop|archives?)\b.*"#)
+        else { return nil }
         require("listFinderFolder", .listFolder)
       } else if app == .finder, scope.mentions("sidebar") {
         let hidden = scope.matches(#".*\b(?:hide|hiding|hidden)\b.*"#)

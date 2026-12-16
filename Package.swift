@@ -71,11 +71,12 @@ let package = Package(
     ),
     .executableTarget(
       name: "Desktop",
-      dependencies: ["Core"],
+      dependencies: ["Core", "VoiceExamples"],
       path: "Sources/Desktop",
       exclude: ["Resources"]
     ),
-    .target(name: "AgentKit"),
+    .target(name: "VoiceExamples"),
+    .target(name: "AgentKit", dependencies: ["VoiceExamples"]),
     .target(name: "AgentMac", dependencies: ["AgentKit", "Core"]),
     .executableTarget(
       name: "AgentCLI",

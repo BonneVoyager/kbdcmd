@@ -25,13 +25,62 @@ For TextEdit, select the TextEdit fixture. The simulation checks that the origin
 3. Hold **Control + Shift + Space** until the overlay shows **Agent**, say “Open Calculator” and release. Opening a built-in app can run immediately. Try “Open TextEdit and write Hello world” to review the exact text before approving a new unsaved document.
 4. To stop, use your cancel shortcut (Escape by default) or click **Cancel** while the agent is working. Completed steps stay in effect.
 
-**Auto-approve agent commands** is off by default. Turn it on under **Dictate agent commands** to skip confirmation for every step of future spoken commands, including typing, clicks and opening websites. The setting persists across launches. A misheard command can take effect immediately. If multiple search boxes match, the agent stops and asks you to name one in your next command. With auto-approval off, you can choose a field and review the text before inserting it.
+**Auto-approve agent commands** is off by default. The switch persists across launches and skips prompts for actions including typing, clicks, transcript lookup and website navigation. A misheard command can take effect immediately. Replacing a selection always requires a separate review. If multiple search boxes match, automatic approval stops and asks you to name one in your next command. With automatic approval off, you can choose a field and review the text before inserting it.
 
-The command uses the selected dictation microphone, speech model and word replacements. Kbdcmd passes the final text over a private pipe to `~/bin/kbdcmd-agent`, keeping the prompt out of the clipboard and process arguments. Voice commands use the default planner. The usual dictation shortcut keeps its own hold or toggle behaviour. Finish hands-free dictation before starting a command.
+### Try speaking in context
+
+Hold **Control + Shift + Space** for each turn. Speak normally, without saying quotation marks. To inspect the proposed actions first, start with **Preview**. A preview checks the plan without activating apps or executing the task. An app still needs to expose the controls when the task runs.
+
+| Say | What to expect |
+| --- | --- |
+| “What can I say?” or “What apps can I open?” | Examples or available app names. “List apps” shows only running apps. |
+| “Show window commands” or “Show editing commands” | Short lists of examples. You can also ask for file, transcript or search commands. |
+| “What can I do here?” | Suggestions based on controls the front window exposes. Try “What can I do on this page?” for a Brave web page. |
+| “Show numbers” then “Click number two” | A list of up to 12 enabled, uniquely named buttons. Choose on the next shortcut within 30 seconds in the same window. Kbdcmd looks up that label again before pressing it. |
+| “Is word wrap on?” then “Turn on word wrap” | Read the state of a named switch, then change it only if needed. |
+| “Search Notes for project updates” | Use the Notes search field. Say “Type project updates in the search box” in the active app to fill an empty field without submitting. |
+| “Open Notes and TextEdit side by side” | Open both apps and arrange their regular windows on the main display. “Put this window on the left” uses the current display. |
+| “List the PDFs in Finder then put the results in TextEdit” | Filter file names Finder exposes and check the new unsaved document. A partial list stops the handoff. “Count the PDFs in my Downloads folder” opens that standard folder first. |
+| “Write a note called Weekend with the text Pick up milk” | Preview the title and body before creating a local note in Notes with default approval settings. |
+| “When did we mention launch dates yesterday?” | Look up a phrase of 4–120 characters locally and show up to five matching transcript lines with available timestamps. Results stay in the overlay. |
+| “Make the selected text uppercase” or “Proofread the selection” | Show the original and proposed text for review. The field, selection and text must still match. Proofreading and shortening require on-device Apple Intelligence. Case changes, joining lines and dictated replacements run locally without a model. |
+| “Search the web for hiking trails” | Send that query to Brave Search in Safari. Name Google or DuckDuckGo to choose a different engine, or add “in Brave” to use Brave Browser. Filling a page search box in Brave leaves it unsubmitted. Sites can still receive queries while you type. |
+
+For an unnamed target, keep the same app and window in front from shortcut press through approval. A new utterance starts a new task. Except for numbered buttons, references such as “it” refer to a target within the same request. Protected text, unsupported controls and ambiguous targets can stop a task. If you see a partial result, check the app before repeating the request.
+
+### A daily voice trial
+
+Try one request at a time. Use **“Preview”** before a request to check the plan. While waiting for an approval or a choice, hold **Control + Shift + Space** again to discard the pending request and speak a replacement. Steps that already ran stay in effect.
+
+| Situation | Try saying | What to check |
+| --- | --- | --- |
+| Getting started | “How much charge do I have left?” or “What time is it in London and Warsaw?” | Read the answer in the overlay. |
+| Capturing an idea | “Take a note that we need to order more coffee.” | Check the words before saving to Notes. |
+| Editing selected text | “Make these lines a checklist.” or “Summarize my selection in a new TextEdit document.” | Check the proposed text. A draft leaves the original selection intact. Summaries require Apple Intelligence. |
+| Finding a download | “Select the latest PDF in Downloads.” | Finder must expose the files and a unique most recent match. The agent selects the file without opening it. |
+| Browsing | “Open a new tab in Safari.” or “Show me the links on this page.” in Brave | The browser must expose the relevant tab group or page controls. |
+| Focusing | “Start a timer for twenty minutes.” Then “How much time is left on my timer?” | The menu bar app keeps one countdown in memory. Say “Cancel my timer” to clear it. Quitting Kbdcmd ends the timer. |
+| After a call | “Summarize my last meeting.” | Kbdcmd opens the most recent saved transcript for review and summary. Check the source text before relying on an assignment. |
+
+Review names, numbers and addresses before approving. Speech can change “off” to “of” or spell a site incorrectly. The [trial notes](../doc/agent-daily-use.md) include failures and [the preview comparison](../doc/agent-daily-checks.md) shows the exact wording tested.
+
+### Save a routine
+
+Open **Settings → Dictation → Recording → Voice commands → Manage…**. Pick a topic and click **Try** to preview a phrase. Edit the command or click **New routine** to start with that wording. Enter a short name such as **Writing setup** and a command such as **Open Notes and TextEdit side by side**. Click **Preview**, then **Save**.
+
+Say **“List my routines”**, **“Preview run writing setup”** or **“Run writing setup”**. The app matches the whole spoken name, ignoring case. A routine saves its name and command in local preferences. Avoid saving secrets. Every run resolves the targets and applies current approval settings. Routines cannot call other routines.
+
+### Test voice input
+
+The command uses the selected dictation microphone, speech model and word replacements. Kbdcmd handles its own navigation and countdown directly. It passes other requests over a private pipe to `~/bin/kbdcmd-agent`, keeping the prompt out of the clipboard and process arguments. Voice commands use the default planner. The usual dictation shortcut keeps its own hold or toggle behaviour. Finish hands-free dictation before starting a command.
 
 If a command needs Accessibility access, check **System Settings → Privacy & Security → Accessibility** for Kbdcmd and the signed helper. A grant for Terminal alone may not cover an app-launched command.
 
 Run `make agent-dictation-test` to exercise shortcut handling, prompt delivery, approvals and cancellation with simulated targets. This test does not need a microphone or Accessibility access.
+
+`make agent-smoke` includes [voice](scenarios/voice.json), [alternate wording](scenarios/voice-variations.json), [daily tasks](scenarios/daily.json), [shortcuts](scenarios/shortcuts.json) and [conversation](scenarios/conversation.json) scenarios. The first fixture represents the front app. These checks use text, verify the simulated result and run offline.
+
+For a separate speech recognition evaluation, run `make agent-voice-eval` with Parakeet TDT v3 installed. The optional `KBDCMD_VOICE_MODEL` variable accepts `ultra`, `clean` or `verbatim` for the other local recognizers. Use `KBDCMD_VOICE_SUITE=conversation make agent-voice-eval` for conversational requests. The other additional sets are `daily` and `shortcuts`. Four macOS voices synthesize speech to temporary files. The test runs the dictation recognizer and shortcut routing, then submits recognized text to the rules planner in simulated apps. It reports exact task matches and separately checks that refusal cases caused no app changes. Read the [voice research and results](../doc/voice-agent-research.md) for limitations.
 
 ## Plan a task across apps
 
@@ -103,6 +152,8 @@ In live use, give the installed app name and start with `Open` if it is closed. 
 | Launch or focus a third-party app, press a named button, open a website, fill a search box or run a native search | Review the target and type `yes` |
 | Read a named field, change a native control, expand a section, scroll or reveal search | Review the field or control and type `yes` |
 | Write a new TextEdit document or a local note | Review the destination and exact text |
+| Move windows, open a standard Finder folder or search saved transcripts | Review the target and action |
+| Replace a selection in a native text field by voice | Review the original and replacement, even with auto-approval enabled |
 
 These defaults apply to both planners. For example, `--planner apple "Open Calculator and TextEdit"` runs without asking you to approve the model's interpretation. If an inferred plan includes a protected action, you review the plan first and the exact operation once the target is known.
 
@@ -367,7 +418,7 @@ For a live TextEdit test, check the text in the terminal prompt before typing `y
 
 | Live request | Preparation and expected result |
 | --- | --- |
-| `Inspect Notes` | Reports the activity, window type and exposed controls. Secure fields, text contents and web content are excluded. Works with the ten supported system apps and installed third-party apps. |
+| `Inspect Notes` | Reports the activity, window type and exposed controls. Secure fields, text contents and web content are excluded. Try “What apps can I open?” for available system and third-party apps. |
 | `Locate New Note in Notes` | Looks up the exact control name without pressing it. Works across the supported apps. |
 | `Show sidebar in Finder` or `Hide sidebar in Finder` | Select a Finder window. The agent checks the enabled View command and changes visibility only if needed. The opposite command must appear afterward. |
 | `Where is Find in TextEdit?` | Start TextEdit. The agent reports the matching menu paths without invoking them. |

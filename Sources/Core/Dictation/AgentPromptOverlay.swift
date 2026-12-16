@@ -7,6 +7,7 @@ struct AgentPromptOverlay: View {
   }
 
   let state: State
+  let recognizedText: String
   let cancel: @MainActor () -> Void
   let answer: (@MainActor (AgentPromptSession.Answer) -> Void)?
 
@@ -21,13 +22,33 @@ struct AgentPromptOverlay: View {
           Button("Cancel", action: cancel)
         }
         Text(verbatim: prompt).foregroundStyle(.secondary).lineLimit(2)
+      case .response(.buttons(let title, let labels)):
+        HStack {
+          Text(verbatim: title).fontWeight(.semibold).lineLimit(1)
+          Spacer()
+          Button("Dismiss", action: cancel)
+        }
+        boundedContent {
+          ForEach(labels.indices, id: \.self) { index in
+            HStack(spacing: 10) {
+              Text(verbatim: "\(index + 1)").font(.body.monospacedDigit().weight(.medium))
+                .foregroundStyle(Color.accentColor).frame(width: 24)
+              Text(verbatim: labels[index])
+            }
+          }
+        }
+        Text("Hold ⌃⇧Space and say “Click number one”.").foregroundStyle(.secondary)
       case .response(.approval(let target, let preview)):
         Label("Review agent action", systemImage: "hand.raised").fontWeight(.semibold)
         boundedContent {
+          if !recognizedText.isEmpty {
+            Text(verbatim: "I heard “\(recognizedText)”").foregroundStyle(.secondary)
+          }
           Text(verbatim: TerminalText.escapeControls(target)).fontWeight(.medium)
           Text(verbatim: TerminalText.escapeControls(preview, preservingLayout: true))
         }
         HStack {
+          retryHint
           Spacer()
           Button("Cancel") { answer?(.approve(false)) }
           Button("Approve") { answer?(.approve(true)) }.buttonStyle(.borderedProminent)
@@ -43,17 +64,22 @@ struct AgentPromptOverlay: View {
           }
         }
         HStack {
+          retryHint
           Spacer()
           Button("Cancel") { answer?(.select(nil)) }
         }
       case .response(.finished(let status, let message, let details)):
         HStack {
-          Text(status == "success" ? "Agent result" : "Agent stopped").fontWeight(.semibold)
+          Text(status == "preview" ? "Preview · Nothing ran" : (status == "success" ? "Agent result" : "Agent stopped"))
+            .fontWeight(.semibold)
           Spacer()
           Button("Dismiss", action: cancel)
         }
         boundedContent {
           Text(verbatim: message)
+          if !recognizedText.isEmpty {
+            Text(verbatim: "“\(recognizedText)”").foregroundStyle(.secondary).lineLimit(2)
+          }
           if !details.isEmpty {
             Text(verbatim: details.joined(separator: "\n")).foregroundStyle(.secondary)
           }
@@ -63,6 +89,13 @@ struct AgentPromptOverlay: View {
     .padding(14)
     .frame(maxWidth: .infinity, alignment: .leading)
     .background(Color(nsColor: .windowBackgroundColor))
+  }
+
+  private var retryHint: some View {
+    Text("Hold ⌃⇧Space to say it again")
+      .font(.callout)
+      .foregroundStyle(.secondary)
+      .fixedSize(horizontal: false, vertical: true)
   }
 
   private func boundedContent<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {

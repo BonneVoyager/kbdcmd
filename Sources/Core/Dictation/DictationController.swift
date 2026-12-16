@@ -37,6 +37,7 @@ public final class DictationController {
   public var agentShortcutEnabled = DictationSettings.agentShortcutEnabled {
     didSet {
       DictationSettings.agentShortcutEnabled = agentShortcutEnabled
+      if !agentShortcutEnabled { recentApps.clear() }
       if !agentShortcutEnabled && machine.isAgentSession { deactivate() }
     }
   }
@@ -48,11 +49,17 @@ public final class DictationController {
   private var tapTimer: DispatchWorkItem?
   private var maxSessionTimer: DispatchWorkItem?
   private var transcribeTask: Task<Void, Never>?
+  public var onAgentWorkspaceAction: (@MainActor (AgentWorkspaceAction) async throws -> String?)?
   private var cancelAgent: (() -> Void)?
   private var previewTask: Task<Void, Never>?
   private var sessionGeneration: UInt = 0
   private var sessionTarget: TextInserter.Target?
   private var sessionAutoApprove = false
+  private var agentSource: AgentPromptSource?
+  private var activationObserver: NSObjectProtocol?
+  private var recentApps = AgentRecentApps<NSRunningApplication>()
+  private var previousApp: NSRunningApplication?
+  private var numberedButtons: [String] = []
   private var sessionSelection = SpeechUse.dictation.selection()
   private var sessionReplacements = WordReplacementStore.shared.dictation
   private var startCueGeneration = 0
@@ -66,6 +73,16 @@ public final class DictationController {
   private let systemAudioMuter = SystemAudioMuter.shared
 
   private init() {
+    // Observe only regular app switches. Nothing is written to preferences
+    // or an activity log, and disabling voice commands discards the pair.
+    activationObserver = NSWorkspace.shared.notificationCenter.addObserver(
+      forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
+    ) { [weak self] notification in
+      guard let self, self.agentShortcutEnabled, self.isEnabled,
+            let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+            app.activationPolicy == .regular else { return }
+      self.recentApps.activated(app)
+    }
     capture.onLevel = { [weak self] generation, level in
       guard let self, self.isCurrentSession(generation) else { return }
       self.overlay.model.pushLevel(level)
@@ -82,6 +99,9 @@ public final class DictationController {
 
   // Warm the selected recognizer without delaying capture on the first shortcut.
   public func activate() {
+    if agentShortcutEnabled, let app = NSWorkspace.shared.frontmostApplication, app.activationPolicy == .regular {
+      recentApps.activated(app)
+    }
     if transcribeShortcut == .fn {
       warnAboutGlobeSettingIfNeeded()
     }
@@ -96,6 +116,7 @@ public final class DictationController {
 
   /// Stops any active session and restores system audio.
   public func deactivate() {
+    recentApps.clear()
     invalidateSession()
     holdTimer?.cancel()
     tapTimer?.cancel()
@@ -227,11 +248,12 @@ public final class DictationController {
     }
 
     let stateBefore = machine.state
-    let starting = (event == .fnDown || event == .agentDown) && stateBefore == .idle
+    let retry = event == .agentDown && stateBefore == .processingAgent && overlay.isReviewingAgent
+    let starting = retry || ((event == .fnDown || event == .agentDown) && stateBefore == .idle)
     if starting { sessionSelection = SpeechUse.dictation.selection() }
     let output = machine.handle(
       event, at: ProcessInfo.processInfo.systemUptime,
-      modelAvailable: !starting || modelIsAvailable
+      modelAvailable: !starting || modelIsAvailable, reviewingAgent: retry
     )
     if machine.state != stateBefore {
       let eventDescription = if case .keyDown = event {
@@ -258,6 +280,12 @@ public final class DictationController {
       invalidateSession()
       sessionReplacements = WordReplacementStore.shared.dictation
       sessionTarget = machine.isAgentSession ? nil : TextInserter.Target.capture()
+      // Capture before the non-activating overlay appears or speech recognition starts.
+      agentSource = machine.isAgentSession ? AgentPromptSource.capture() : nil
+      if let agentSource, let app = NSWorkspace.shared.frontmostApplication, app.processIdentifier == agentSource.processID {
+        previousApp = recentApps.previous(before: app)
+      }
+      numberedButtons = overlay.takeButtonLabels(in: agentSource)
       sessionAutoApprove = machine.isAgentSession && DictationSettings.autoApproveAgentCommands
       warmModelSoon()
       startCaptureSoon()
@@ -345,6 +373,9 @@ public final class DictationController {
   }
 
   private func invalidateSession() {
+    agentSource = nil
+    previousApp = nil
+    numberedButtons = []
     sessionGeneration &+= 1
     // App termination need not wait for the Swift task to resume.
     cancelAgent?()
@@ -513,12 +544,34 @@ public final class DictationController {
     }
   }
 
-  @MainActor private func runAgent(_ prompt: String) async {
+  @MainActor private func runAgent(_ speech: String) async {
     do {
+      let request = try AgentUtterance(speech, routines: AgentRoutineStore.shared.routines)
+      if case .routines(let phrases) = request {
+        let message = phrases.isEmpty ? "Add a routine in Settings → Dictation → Voice commands." : "Your routines"
+        overlay.showAgent(.response(.finished(status: "success", message: message, details: phrases)))
+        return
+      }
+      guard case .task(let prompt, let preview) = request else { return }
       let generation = sessionGeneration
       // Only skip review if the user opted in before recording and still allows it at handoff.
       let autoApprove = sessionAutoApprove && DictationSettings.autoApproveAgentCommands
-      let session = try await AgentPromptSession(prompt: prompt, autoApprove: autoApprove)
+      if let action = AgentWorkspaceAction(prompt) {
+        guard let perform = onAgentWorkspaceAction else {
+          throw AgentRoutineError("Open the Kbdcmd menu bar app to use this command.")
+        }
+        let result = try await action.run(preview: preview, autoApprove: autoApprove,
+          approve: confirmWorkspaceAction, perform: perform)
+        guard !Task.isCancelled, isCurrentSession(generation) else { return }
+        if case .timer = action { overlay.showAgent(.response(result)) }
+        else if case .finished("success", _, _) = result { overlay.hide() }
+        else { overlay.showAgent(.response(result)) }
+        return
+      }
+      let source = agentSource?.isSameWindow(as: AgentPromptSource.capture()) == true ? agentSource : nil
+      let session = try await AgentPromptSession(prompt: prompt, executable: AgentPromptSession.installedExecutable,
+        autoApprove: autoApprove, source: source, numberedButtons: source == nil ? [] : numberedButtons,
+        previousPID: source != nil && previousApp?.isTerminated == false ? previousApp?.processIdentifier : nil, previewOnly: preview)
       guard !Task.isCancelled, isCurrentSession(generation) else { session.stop(); return }
       let cancel: () -> Void = { [weak session] in session?.cancel() }
       cancelAgent = cancel
@@ -531,11 +584,20 @@ public final class DictationController {
         let event = try await session.next()
         guard !Task.isCancelled, isCurrentSession(generation) else { return }
         switch event {
-        case .finished:
-          overlay.showAgent(.response(event))
+        case .buttons(let title, let labels):
+          if let source, source.isSameWindow(as: AgentPromptSource.capture()) {
+            overlay.showAgent(.response(event), source: source)
+          } else {
+            overlay.showAgent(.response(.finished(status: "stale_element",
+              message: "Ask again in the same window to use numbers.",
+              details: [title] + labels.map { "Click " + $0 })))
+          }
+          return
+        case .finished(let status, _, _):
+          overlay.showAgent(.response(event), recognizedText: status == "success" && autoApprove ? prompt : nil)
           return
         case .approval, .choose:
-          overlay.showAgent(.response(event), cancel: cancel) { [weak self, weak session] answer in
+          overlay.showAgent(.response(event), recognizedText: prompt, cancel: cancel) { [weak self, weak session] answer in
             guard let self, let session, self.isCurrentSession(generation) else { return }
             do {
               try session.answer(answer)
@@ -551,6 +613,28 @@ public final class DictationController {
       guard !Task.isCancelled else { return }
       overlay.showAgentError(error)
     }
+  }
+
+  @MainActor private func confirmWorkspaceAction(_ preview: String) async -> Bool {
+    let (answers, reply) = AsyncStream<Bool>.makeStream()
+    let generation = sessionGeneration
+    let cancel = { reply.finish() }
+    cancelAgent = cancel
+    let timeout = Task {
+      try await Task.sleep(for: .seconds(120))
+      reply.finish()
+    }
+    defer {
+      timeout.cancel()
+      if generation == sessionGeneration { cancelAgent = nil }
+    }
+    overlay.showAgent(.response(.approval(target: "Kbdcmd · Saved transcripts on this Mac", preview: preview)),
+                      cancel: cancel) { answer in
+      if case .approve(let approved) = answer { reply.yield(approved) }
+      reply.finish()
+    }
+    for await approved in answers { return approved && isCurrentSession(generation) }
+    return false
   }
 
   private func ensureModelsReady() async throws {

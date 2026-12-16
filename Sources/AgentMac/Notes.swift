@@ -42,7 +42,7 @@ extension ApplicationView {
     return name
   }
 
-  func newNote(_ text: String) throws -> PreparedStep {
+  func newNote(_ text: String?) throws -> PreparedStep {
     let original = try window()
     let folder = try localFolder(in: original)
     let target = "Notes → On My Mac → \(folder.name)"
@@ -73,10 +73,10 @@ extension ApplicationView {
             let editor = root.element(kAXFocusedUIElementAttribute),
             editor.get(Ax.roleAttr) == kAXTextAreaRole else { return .pending }
 
-      return .next(fillBlankEditor(editor, in: original, target: target, text: text) {
+      return try checkNewEditor(editor, in: original, target: target, text: text) {
         try checkFolder()
         guard try folder.list.noteRows() == rows, folder.list.singleSelectedRow == row else { throw AgentError.stale }
-      })
+      }
     }
   }
 }

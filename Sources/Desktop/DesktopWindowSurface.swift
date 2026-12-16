@@ -181,6 +181,27 @@ struct WorkspaceFieldStyle: ViewModifier {
   }
 }
 
+struct WorkspaceTextField: View {
+  let prompt: String
+  @Binding var text: String
+  @FocusState private var focused: Bool
+
+  init(_ prompt: String, text: Binding<String>) {
+    self.prompt = prompt
+    _text = text
+  }
+
+  var body: some View {
+    TextField(prompt, text: $text)
+      .autocorrectionDisabled()
+      .textFieldStyle(.plain)
+      .focused($focused)
+      .padding(.horizontal, 9)
+      .frame(minHeight: WorkspaceDocumentStyle.sectionHeaderHeight)
+      .modifier(WorkspaceFieldStyle(focused: $focused))
+  }
+}
+
 struct DesktopWindowSurface: View {
   @Environment(\.colorScheme) private var colorScheme
 

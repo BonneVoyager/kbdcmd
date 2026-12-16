@@ -62,7 +62,7 @@ package struct NativeElement<Node: Hashable>: Equatable {
   func fill(_ element: NativeElement<Node>, with value: String) throws
   func submitSearch(_ field: NativeElement<Node>, query: String) throws
   func press(_ element: NativeElement<Node>) throws
-  func scroll(_ element: NativeElement<Node>, to position: Double) throws
+  func scroll(_ element: NativeElement<Node>, to position: Double, byPage: Bool) throws
   func selection(of picker: NativeElement<Node>) throws -> String
   func options(of picker: NativeElement<Node>) throws -> [NativeElement<Node>]?
   func choose(_ option: NativeElement<Node>, in picker: NativeElement<Node>) throws
@@ -307,6 +307,8 @@ enum ControlObservation {
       return try setState(in: controls, role: .toggle, name: name, desired: on)
     case .select(let name):
       return try setState(in: controls, role: .radioButton, name: name, desired: true)
+    case .selectItem(let name):
+      return try setState(in: controls, role: nil, name: name, desired: true)
     case .selectRow(let name):
       return try setState(in: controls, role: .row, name: name, desired: true)
     case .choose(let option, let name):
@@ -376,30 +378,41 @@ enum ControlObservation {
     }
   }
 
-  private func setState(in controls: [Element], role: InterfaceSummary.Control.Role, name: String,
+  private func setState(in controls: [Element], role: InterfaceSummary.Control.Role?, name: String,
                         desired: Bool) throws -> ControlObservation {
-    guard let item = try unique(role, named: name, in: controls) else { return .missing }
+    // When the user says just “select”, the same label must be unique
+    // across rows and radio buttons, including after approval.
+    func candidate(in observed: [Element]) throws -> Element? {
+      if let role { return try unique(role, named: name, in: observed) }
+      let row = try unique(.row, named: name, in: observed)
+      let option = try unique(.radioButton, named: name, in: observed)
+      guard row == nil || option == nil else {
+        throw AgentError(.ambiguousTarget, "Say whether to select the row or the option.")
+      }
+      return row ?? option
+    }
+    guard let item = try candidate(in: controls) else { return .missing }
     guard !item.sensitive, let selected = item.selected else {
       throw AgentError(.unsupported, "The control’s current state is unavailable.")
     }
     if selected == desired {
       return .satisfied { [self] in
-        try recheck(item, named: name, frontmost: false)
+        guard try candidate(in: window(frontmost: false)) == item else { throw AgentError.stale }
         if role == .toggle { verifiedControl = item }
       }
     }
-    guard item.enabled, role == .row ? item.writable : item.pressable else {
+    guard item.enabled, item.role == .row ? item.writable : item.pressable else {
       throw AgentError(.unsupported, "The control cannot be changed.")
     }
     let toggle = role == .toggle
     let step = PreparedStep(target: "\(surface.target) → \(item.label)",
                             source: toggle ? .knownSwitchState : .unselectedOption) { [self] in
-      try recheck(item, named: name)
+      guard try candidate(in: window(frontmost: true)) == item else { throw AgentError.stale }
       try Task.checkCancellation()
       try surface.press(item)
     } check: { [self] in
       let controls = try window(frontmost: true)
-      guard let current = try unique(role, named: name, in: controls), current.node == item.node else { throw AgentError.stale }
+      guard let current = try candidate(in: controls), current.node == item.node else { throw AgentError.stale }
       guard current.selected == desired else { return .pending }
       if toggle { verifiedControl = current }
       return .verified
@@ -412,18 +425,22 @@ enum ControlObservation {
     guard bar.enabled, bar.writable, let position = bar.position, (0...1).contains(position) else {
       throw AgentError(.unsupported, "Choose one vertical scroll area that exposes its position.")
     }
-    let next = direction == .down ? min(position + 0.2, 1) : max(position - 0.2, 0)
+    let next = direction.destination(from: position)
     if position == next {
       return .satisfied { [self] in try recheck(bar, named: nil, frontmost: false) }
     }
     let step = PreparedStep(target: "\(surface.target) → Vertical scroll bar", source: .verticalScrollBar) { [self] in
       try recheck(bar, named: nil)
       try Task.checkCancellation()
-      try surface.scroll(bar, to: next)
+      try surface.scroll(bar, to: next, byPage: direction.byPage)
     } check: { [self] in
       let controls = try surface.elements(frontmost: true)
       guard let current = try unique(.scrollBar, named: nil, in: controls), current.node == bar.node,
             let actual = current.position, (0...1).contains(actual) else { throw AgentError.stale }
+      if direction.byPage {
+        let moved = direction == .pageUp ? actual < position : actual > position
+        return moved ? .verified : .pending
+      }
       return abs(actual - next) <= 0.005 && actual != position ? .verified : .pending
     }
     return .offer(ControlOffer(.scroll, step))

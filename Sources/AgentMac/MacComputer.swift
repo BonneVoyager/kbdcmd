@@ -40,7 +40,30 @@ extension AgentApp {
 @MainActor public final class MacComputer: Computer {
   private var changes: ChangeObserver?
 
-  public init() {}
+  private let spokenSource: AgentPromptSource?
+  private var previousProcess: NSRunningApplication?
+  public init(sourcePID: pid_t? = nil) {
+    if let sourcePID, let captured = AgentPromptSource.capture(), captured.processID == sourcePID {
+      spokenSource = captured
+    } else {
+      spokenSource = nil
+    }
+  }
+
+  package func capturePrevious(_ pid: pid_t?) -> AgentApp? {
+    guard let pid, pid > 0, let spokenSource, spokenSource.processID != pid,
+          let process = NSRunningApplication(processIdentifier: pid), !process.isTerminated,
+          process.activationPolicy == .regular else { return nil }
+    let candidates = (AgentApp.builtIns + Self.thirdPartyApps).filter { $0.identifier == process.bundleIdentifier }
+    guard candidates.count == 1, let app = candidates.first, (try? app.running(at: app.bundle())) == process else { return nil }
+    previousProcess = process
+    return app
+  }
+
+  public func prepareReturn(to app: AgentApp) throws -> PreparedStep {
+    guard let previousProcess, !previousProcess.isTerminated, !previousProcess.isActive else { throw AgentError.stale }
+    return try activation(app, expected: previousProcess)
+  }
 
   public static var accessibilityTrusted: Bool { AXIsProcessTrusted() }
 
@@ -50,6 +73,23 @@ extension AgentApp {
     AgentApp.builtIns.filter { (try? $0.bundle()) != nil } + thirdPartyApps
   }
 
+  /// Only the app that was frontmost at shortcut-down can supply a missing target.
+  public var foreground: AgentApp? {
+    guard let spokenSource, let front = NSWorkspace.shared.frontmostApplication,
+          front.processIdentifier == spokenSource.processID, !front.isTerminated else { return nil }
+    let candidates = (AgentApp.builtIns + Self.thirdPartyApps).filter { $0.identifier == front.bundleIdentifier }
+    guard candidates.count == 1, let app = candidates.first,
+          (try? app.running(at: app.bundle())) == front else { return nil }
+    return app
+  }
+
+  public func verifySpokenTarget(_ app: AgentApp) throws {
+    guard let spokenSource, spokenSource.isSameWindow(as: AgentPromptSource.capture()), foreground == app else {
+      throw AgentError.stale
+    }
+  }
+
+  public var apps: [AgentApp] { Self.installedApps }
   public func runningApps() throws -> [AgentApp] {
     let running = Set(NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier))
     return Self.installedApps.filter {
@@ -62,17 +102,17 @@ extension AgentApp {
     return process.isActive ? .active : .background
   }
 
-  public func inspect(_ app: AgentApp, matching title: String?) throws -> InterfaceSummary {
+  public func inspect(_ app: AgentApp, matching title: String?, forVoice: Bool) throws -> InterfaceSummary {
     try Self.requireAccessibility()
     let activity = try activity(of: app)
     if activity == .closed { return InterfaceSummary(activity: activity, window: .none) }
-    return try observe(app).interfaceSummary(matching: title)
+    return try observe(app).interfaceSummary(matching: title, forVoice: forVoice)
   }
 
-  public func inspectPage(_ app: AgentApp, matching title: String?, searchOnly: Bool) throws -> PageSummary {
+  public func inspectPage(_ app: AgentApp, matching title: String?, read: PageRead) throws -> PageSummary {
     try Command.inspectPage(app, matching: title).validate()
     let surface = try BravePage(observe(app))
-    return try surface.initialSnapshot(searchOnly ? .searchFields : .overview).summary(matching: title)
+    return try surface.initialSnapshot(read).summary(matching: title)
   }
 
   public func observeControl(_ goal: ControlGoal, includingMenus: Bool) throws -> ObservedControl {
@@ -105,7 +145,16 @@ extension AgentApp {
 
   public func prepare(_ change: Change) throws -> PreparedStep {
     switch change {
+    case .newBrowserTab(let app):
+      return try observe(app).prepareNewTab()
+    case .setFullScreen(let app, let enabled):
+      return try observe(app).setFullScreen(enabled)
+    case .setMinimized(let app, let minimized):
+      return try observe(app).setMinimized(minimized)
+    case .arrangeWindow(let app, let layout, let mainDisplay):
+      return try observe(app).arrangeWindow(layout, mainDisplay: mainDisplay)
     case .activate(let app): return try activation(app)
+    case .openFolder(let folder): return try navigation(folder.url(), in: .finder)
     case .pressButton(let app, let title):
       try ButtonTarget.validate(title, in: app)
       return try observe(app).prepareButton(named: title)
@@ -157,8 +206,17 @@ extension AgentApp {
     return items
   }
 
-  public func currentFolder() throws -> Folder {
-    try observe(.finder).folder()
+  public func selection(in app: AgentApp, forEditing: Bool) throws -> EditableSelection {
+    try verifySpokenTarget(app)
+    return try observe(app).editableSelection(forEditing: forEditing)
+  }
+
+  public func currentFolderName() throws -> String {
+    try observe(.finder).currentFolderName()
+  }
+
+  public func currentFolder(includeDownloadDates: Bool) throws -> Folder {
+    try observe(.finder).folder(includeDownloadDates: includeDownloadDates)
   }
 
   private func observe(_ app: AgentApp) throws -> ApplicationView {
@@ -175,9 +233,10 @@ extension AgentApp {
     Ax.setGlobalMessagingTimeout(0.35)
   }
 
-  private func activation(_ app: AgentApp) throws -> PreparedStep {
+  private func activation(_ app: AgentApp, expected: NSRunningApplication? = nil) throws -> PreparedStep {
     let bundle = try app.bundle()
     let original = try app.running(at: bundle)
+    if let expected, original != expected { throw AgentError.stale }
     return PreparedStep(target: app.approvalName) {
       guard try app.bundle() == bundle, try app.running(at: bundle) == original,
             original?.isTerminated != true else { throw AgentError.stale }
@@ -195,24 +254,33 @@ extension AgentApp {
     }
   }
 
-  private func navigation(_ url: URL, in browser: AgentApp) throws -> PreparedStep {
-    let bundle = try browser.bundle()
-    let original = try browser.running(at: bundle)
-    return PreparedStep(target: browser.approvalName) {
+  private func navigation(_ url: URL, in app: AgentApp) throws -> PreparedStep {
+    let bundle = try app.bundle()
+    let original = try app.running(at: bundle)
+    return PreparedStep(target: app.approvalName) {
       try Self.requireAccessibility()
-      guard try browser.bundle() == bundle, try browser.running(at: bundle) == original,
+      guard try app.bundle() == bundle, try app.running(at: bundle) == original,
             original?.isTerminated != true else { throw AgentError.stale }
       NSWorkspace.shared.open([url], withApplicationAt: bundle, configuration: NSWorkspace.OpenConfiguration())
     } check: {
       guard original?.isTerminated != true else { throw AgentError.stale }
       try Self.requireAccessibility()
-      guard let front = NSWorkspace.shared.frontmostApplication, front.bundleIdentifier == browser.identifier else {
-        return browser.isBrave ? .navigation(.browserBackground) : .pending
+      guard let front = NSWorkspace.shared.frontmostApplication, front.bundleIdentifier == app.identifier else {
+        return app.isBrave ? .navigation(.browserBackground) : .pending
       }
-      guard front.isFinishedLaunching else { return browser.isBrave ? .navigation(.browserStarting) : .pending }
-      let view = try ApplicationView(browser)
+      guard front.isFinishedLaunching else { return app.isBrave ? .navigation(.browserStarting) : .pending }
+      let view = try ApplicationView(app)
       guard original == nil || original == view.process else { throw AgentError.stale }
-      if browser.isBrave {
+      if app == .finder {
+        guard let window = try? view.window(),
+              let actual = window.url(kAXDocumentAttribute), actual.isFileURL,
+              actual.host?.isEmpty != false, actual.standardizedFileURL.path == url.standardizedFileURL.path else {
+          return .pending
+        }
+        try view.recheck(window)
+        return .verified
+      }
+      if app.isBrave {
         do {
           return try BravePage(view).document().verification(of: url)
         } catch let loading as PageNotReady {
@@ -264,5 +332,22 @@ private final class ChangeObserver {
     if let observer {
       CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes)
     }
+  }
+}
+
+extension FinderLocation {
+  func url() throws -> URL {
+    let directory: FileManager.SearchPathDirectory
+    switch self {
+    case .home: return FileManager.default.homeDirectoryForCurrentUser
+    case .applications: return URL(fileURLWithPath: "/Applications", isDirectory: true)
+    case .documents: directory = .documentDirectory
+    case .downloads: directory = .downloadsDirectory
+    case .desktop: directory = .desktopDirectory
+    case .pictures: directory = .picturesDirectory
+    case .music: directory = .musicDirectory
+    case .movies: directory = .moviesDirectory
+    }
+    return try FileManager.default.url(for: directory, in: .userDomainMask, appropriateFor: nil, create: false)
   }
 }

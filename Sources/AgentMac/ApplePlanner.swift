@@ -110,6 +110,37 @@ public struct ApplePlanner: TaskPlanner, StepPlanner, GoalPlanner {
     AgentError(.modelUnavailable, "The on-device model did not return a supported action.")
   }
 
+  /// An isolated, on-device editing session with no actions or task context.
+  /// Its output is reviewed as text. It cannot supply any planner arguments.
+  package func revise(_ text: String, mode: SelectionLanguageTask) async throws -> String {
+    #if canImport(FoundationModels)
+    if #available(macOS 26, *) {
+      if let reason = Self.unavailableReason { throw AgentError(.modelUnavailable, reason) }
+      let operation = switch mode {
+      case .edit(.shorten): "Make the passage more concise. Remove redundancy and filler."
+      case .edit(.professional): "Rewrite informal expressions and requests as polished, professional correspondence. Avoid slang. Keep commitments unchanged. Example: 'Hey, can you ping me?' becomes 'Could you please contact me?'"
+      case .edit(.friendly): "Rewrite the passage in a warm, friendly tone. Turn blunt orders into polite requests. Keep commitments unchanged. Example: 'Give me the slides.' becomes 'Could you please send me the slides?'"
+      case .edit(.british): "Use British English spelling. Change only the spelling of words such as colour, organise and centre. Preserve proper names."
+      case .summary: "Write a concise summary of the key point in about half as many words. Keep the most recent decision, any conditions and the related dates. Use only facts from the source."
+      case .edit(.proofread): "Correct spelling, grammar and punctuation. Keep changes minimal."
+      }
+      let editor = ApplePlanner(instructions: instructions)
+      let schema = DynamicGenerationSchema(name: "Revision", properties: [
+        .init(name: "text", description: "Only the requested text.", schema: DynamicGenerationSchema(type: String.self))
+      ])
+      do {
+        let request = "\(operation)\n<source>\n\(text)\n</source>"
+        let revision = try await editor.respond(to: request, schema: schema, tokens: 768)
+        return try revision.value(String.self, forProperty: "text")
+      } catch {
+        try Task.checkCancellation()
+        throw AgentError(.modelUnavailable, "Apple Intelligence couldn’t process the selection. Nothing changed.")
+      }
+    }
+    #endif
+    throw AgentError(.modelUnavailable, "This request requires Apple Intelligence on macOS 26 or later.")
+  }
+
   public func proposeGoal(for request: String) async throws -> GoalProposal {
     #if canImport(FoundationModels)
     if #available(macOS 26, *) {

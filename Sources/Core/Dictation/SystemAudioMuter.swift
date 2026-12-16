@@ -7,8 +7,8 @@ final class SystemAudioMuter {
   static let shared = SystemAudioMuter()
 
   private struct SavedState {
-    let deviceID: AudioDeviceID
-    let wasMuted: UInt32
+    let device: SystemOutputDevice
+    let wasMuted: Bool
   }
 
   private var savedState: SavedState?
@@ -27,14 +27,14 @@ final class SystemAudioMuter {
       return true
     }
 
-    guard let deviceID = defaultOutputDevice(), let wasMuted = muteValue(for: deviceID) else {
+    guard let device = SystemOutputDevice.current, let wasMuted = device.muted else {
       return false
     }
 
-    if wasMuted == 0, !setMuteValue(1, for: deviceID) {
+    if !wasMuted, !device.setMuted(true) {
       return false
     }
-    savedState = SavedState(deviceID: deviceID, wasMuted: wasMuted)
+    savedState = SavedState(device: device, wasMuted: wasMuted)
     return true
   }
 
@@ -44,52 +44,6 @@ final class SystemAudioMuter {
 
     guard let savedState else { return }
     self.savedState = nil
-    _ = setMuteValue(savedState.wasMuted, for: savedState.deviceID)
-  }
-
-  private func defaultOutputDevice() -> AudioDeviceID? {
-    var address = AudioObjectPropertyAddress(
-      mSelector: kAudioHardwarePropertyDefaultOutputDevice,
-      mScope: kAudioObjectPropertyScopeGlobal,
-      mElement: kAudioObjectPropertyElementMain
-    )
-    var deviceID = AudioDeviceID(kAudioObjectUnknown)
-    var size = UInt32(MemoryLayout<AudioDeviceID>.size)
-    let status = AudioObjectGetPropertyData(
-      AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &deviceID)
-    guard status == noErr, deviceID != kAudioObjectUnknown else { return nil }
-    return deviceID
-  }
-
-  private func muteValue(for deviceID: AudioDeviceID) -> UInt32? {
-    var address = muteAddress
-    guard AudioObjectHasProperty(deviceID, &address) else { return nil }
-
-    var value: UInt32 = 0
-    var size = UInt32(MemoryLayout<UInt32>.size)
-    let status = AudioObjectGetPropertyData(deviceID, &address, 0, nil, &size, &value)
-    return status == noErr ? value : nil
-  }
-
-  private func setMuteValue(_ value: UInt32, for deviceID: AudioDeviceID) -> Bool {
-    var address = muteAddress
-    var settable = DarwinBoolean(false)
-    guard
-      AudioObjectHasProperty(deviceID, &address),
-      AudioObjectIsPropertySettable(deviceID, &address, &settable) == noErr,
-      settable.boolValue
-    else { return false }
-
-    var value = value
-    let size = UInt32(MemoryLayout<UInt32>.size)
-    return AudioObjectSetPropertyData(deviceID, &address, 0, nil, size, &value) == noErr
-  }
-
-  private var muteAddress: AudioObjectPropertyAddress {
-    AudioObjectPropertyAddress(
-      mSelector: kAudioDevicePropertyMute,
-      mScope: kAudioDevicePropertyScopeOutput,
-      mElement: kAudioObjectPropertyElementMain
-    )
+    _ = savedState.device.setMuted(savedState.wasMuted)
   }
 }

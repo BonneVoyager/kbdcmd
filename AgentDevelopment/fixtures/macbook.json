@@ -1,0 +1,6 @@
+{
+  "app": "Calculator",
+  "active": true,
+  "displays": 2,
+  "output": { "id": 7, "volume": 40, "muted": false }
+}

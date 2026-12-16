@@ -1,4 +1,5 @@
 import AppKit
+import Core
 import SwiftUI
 
 enum WorkspaceDestination: CaseIterable, Hashable {
@@ -44,13 +45,16 @@ final class WorkspaceWindow: NSObject, ObservableObject, NSWindowDelegate {
   @Published var destination: WorkspaceDestination = .settings
   @Published var settingsSection: SettingsSection = .general
   @Published private(set) var archiveListRequest = UUID()
+  @Published var requestedTranscript: ArchivedMeetingTranscript?
 
   private let meeting: MeetingTranscription
+  let timer: AgentTimer
   private var window: NSWindow?
   private var keyboardMonitor: Any?
 
   init(meeting: MeetingTranscription) {
     self.meeting = meeting
+    self.timer = AgentTimer(meeting: meeting)
   }
 
   deinit {
@@ -67,7 +71,29 @@ final class WorkspaceWindow: NSObject, ObservableObject, NSWindowDelegate {
     showWindow()
   }
 
+  func navigate(_ action: AgentWorkspaceAction) async throws -> String? {
+    switch action {
+    case .timer(let command): return try timer.perform(command)
+    case .settings: showSettings()
+    case .liveTranscribe: showLiveTranscript()
+    case .transcripts: showArchive()
+    case .latestTranscript, .summarizeLatestTranscript:
+      let summarize = action == .summarizeLatestTranscript
+      if summarize, let reason = AppleMeetingSummarizer.unavailableReason {
+        throw SummaryError.unavailable(reason)
+      }
+      let saved = try await MeetingTranscriptArchive.shared.latestForVoice()
+      try Task.checkCancellation()
+      requestedTranscript = ArchivedMeetingTranscript(entry: saved.entry, data: saved.data, summarizeOnOpen: summarize)
+      destination = .archive
+      showWindow()
+      if summarize { return "Requested a summary in Transcripts. You can cancel it there." }
+    }
+    return nil
+  }
+
   func showArchive() {
+    requestedTranscript = nil
     destination = .archive
     archiveListRequest = UUID()
     showWindow()
@@ -76,6 +102,7 @@ final class WorkspaceWindow: NSObject, ObservableObject, NSWindowDelegate {
   func windowWillClose(_ notification: Notification) {
     guard let closingWindow = notification.object as? NSWindow, closingWindow === window else { return }
     meeting.echoTest.cancel()
+    requestedTranscript = nil
     closingWindow.contentView = nil
   }
 
@@ -156,6 +183,7 @@ private struct WorkspaceContent: View {
 
   var body: some View {
     SettingsView(meeting: meeting, destination: $workspace.destination,
-      section: $workspace.settingsSection, archiveListRequest: workspace.archiveListRequest)
+      section: $workspace.settingsSection, archiveListRequest: workspace.archiveListRequest,
+      requestedTranscript: $workspace.requestedTranscript)
   }
 }

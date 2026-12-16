@@ -123,7 +123,7 @@ public struct FnStateMachine {
   private static let globeKeyCodes: Set<Int64> = [179, 63]
 
   public mutating func handle(
-    _ event: Event, at now: TimeInterval, modelAvailable: Bool = true
+    _ event: Event, at now: TimeInterval, modelAvailable: Bool = true, reviewingAgent: Bool = false
   ) -> Output {
     if case .keyDown(let keyCode) = event, Self.globeKeyCodes.contains(keyCode) {
       return .passThrough()
@@ -180,6 +180,12 @@ public struct FnStateMachine {
         return .passThrough()
       }
     case .processingAgent:
+      if event == .agentDown && reviewingAgent {
+        // A new capture invalidates the waiting helper before taking the
+        // new recording. A busy helper without a pending choice stays busy.
+        guard modelAvailable else { return .consume(discardRecording() + [.showModelUnavailable]) }
+        return handleIdle(.agentDown, at: now, modelAvailable: true)
+      }
       if event == .keyDown(keyCode: config.cancelKeyCode) {
         return .consume(discardRecording() + [.hideOverlay])
       }

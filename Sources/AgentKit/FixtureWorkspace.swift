@@ -7,10 +7,13 @@ import Foundation
   private var current: FixtureComputer
   public private(set) var actions: [Change] = []
   public private(set) var controlActions: [UIAction] = []
+  public var deviceControls: (any DeviceControls)? { current.deviceControls }
+  public var foreground: AgentApp? { fixtures.first(where: \.active)?.app }
   public var apps: [AgentApp] { fixtures.map(\.app) }
   public var documents: [String] { fixtures.flatMap(\.documents) }
   public var notes: [String] { fixtures.flatMap(\.notes) }
   public var enteredSearchText: String? { fixtures.compactMap(\.enteredSearchText).first }
+  package var enteredFieldText: String? { fixtures.compactMap(\.enteredFieldText).first }
 
   public init(_ fixtures: [FixtureComputer]) throws {
     guard let first = fixtures.first, fixtures.count <= Planner.maximumGoals,
@@ -46,11 +49,14 @@ import Foundation
   public func requireAccessibility() throws { try fixtures.forEach { try $0.requireAccessibility() } }
   public func runningApps() throws -> [AgentApp] { try fixtures.flatMap { try $0.runningApps() } }
   public func activity(of app: AgentApp) throws -> AppActivity { try fixture(app).activity(of: app) }
-  public func inspect(_ app: AgentApp, matching title: String?) throws -> InterfaceSummary {
-    try fixture(app).inspect(app, matching: title)
+  public func selection(in app: AgentApp, forEditing: Bool) throws -> EditableSelection {
+    try fixture(app).selection(in: app, forEditing: forEditing)
   }
-  public func inspectPage(_ app: AgentApp, matching title: String?, searchOnly: Bool) throws -> PageSummary {
-    try fixture(app).inspectPage(app, matching: title, searchOnly: searchOnly)
+  public func inspect(_ app: AgentApp, matching title: String?, forVoice: Bool) throws -> InterfaceSummary {
+    try fixture(app).inspect(app, matching: title, forVoice: forVoice)
+  }
+  public func inspectPage(_ app: AgentApp, matching title: String?, read: PageRead) throws -> PageSummary {
+    try fixture(app).inspectPage(app, matching: title, read: read)
   }
   public func observeControl(_ goal: ControlGoal, includingMenus: Bool) throws -> ObservedControl {
     try fixture(goal.app).observeControl(goal, includingMenus: includingMenus)
@@ -64,15 +70,18 @@ import Foundation
   public func listMenus(in app: AgentApp, section: String?) throws -> [String] {
     try fixture(app).listMenus(in: app, section: section)
   }
-  public func currentFolder() throws -> Folder { try fixture(.finder).currentFolder() }
+  public func currentFolder(includeDownloadDates: Bool) throws -> Folder {
+    try fixture(.finder).currentFolder(includeDownloadDates: includeDownloadDates)
+  }
   public func waitForChange() async throws { try await current.waitForChange() }
 
   public func prepare(_ change: Change) throws -> PreparedStep {
     let app: AgentApp = switch change {
+    case .newBrowserTab(let app), .setFullScreen(let app, _), .setMinimized(let app, _), .arrangeWindow(let app, _, _): app
     case .activate(let app), .navigate(_, let app), .pressButton(let app, _), .web(let app, _): app
     case .newTextDocument, .showFind, .pressFindButton: .textEdit
     case .newNote: .notes
-    case .setSidebar: .finder
+    case .openFolder, .setSidebar: .finder
     }
     return try fixture(app).prepare(change)
   }

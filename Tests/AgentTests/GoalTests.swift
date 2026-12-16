@@ -524,4 +524,47 @@ private struct ProposedGoal: GoalPlanner, TaskPlanner {
       #expect(result.partial == (count > 0))
     }
   }
+
+  @Test func spokenOutcomesUseTheWindowThatWasInFrontAtShortcutDown() async throws {
+    let source = try application(#"{"role":"toggle","label":"Word wrap","enabled":true,"selected":false}"#)
+    let model = ProposedGoal(.enable, target: "line wrapping")
+    func request(_ speech: String, dictated: Bool = true) async throws -> Plan {
+      try await Planner.plan(speech, model: model, dictated: dictated, foreground: source.app, additionalApps: [source.app])
+    }
+    for speech in ["Make long lines wrap in Nonexistent Writer.", "Don't make long lines wrap.",
+                   "Should I make long lines wrap?", "Make long lines wrap and send it."] {
+      await #expect(throws: AgentError.self) { try await request(speech) }
+    }
+    await #expect(throws: AgentError.self) { try await request("Make long lines wrap.", dictated: false) }
+    let goal = try await request("Make long lines wrap so I don't have to scroll sideways.")
+    let player = try FixtureComputer(data: Data(#"{"app":"Player","bundleIdentifier":"test.example.player"}"#.utf8))
+    let desktop = try FixtureWorkspace([source, player])
+    let switched = await AgentRuntime(computer: desktop, stepPlanner: LocalDecisions(), approve: { _, _ in
+      let action = await AgentRuntime(computer: desktop, autoApprove: true).run(try await Planner.plan("Open Player", additionalApps: [player.app]))
+      #expect(action.status == .success)
+      return true
+    }).run(goal)
+    #expect(switched.status != .success)
+    #expect(source.controlActions.isEmpty)
+    let restore = try await Planner.plan("Open Cedar Reader", additionalApps: [source.app])
+    _ = await AgentRuntime(computer: desktop, autoApprove: true).run(restore)
+    let result = await AgentRuntime(computer: desktop, stepPlanner: LocalDecisions(), autoApprove: true).run(goal)
+    #expect(result.status == .success)
+    #expect(source.controlActions == [.toggle])
+  }
+
+  @Test func questionsAboutPastActivityAndProtectedSelectionsCannotBecomeChanges() async throws {
+    for speech in ["Did I search for coffee in Notes?", "Have I searched for coffee in Notes?",
+                   "Did you find the coffee in Notes?", "Can I search for coffee in Notes?"] {
+      await #expect(throws: AgentError.self) {
+        try await Planner.plan(speech, model: ProposedGoal(.search, value: "coffee"), dictated: true, foreground: .notes)
+      }
+    }
+    for id in ["com.google.Chrome","org.mozilla.firefox","com.googlecode.iterm2","dev.warp.Warp-Stable"] {
+      let app = try FixtureComputer(data: Data(#"{"app":"Other","bundleIdentifier":"\#(id)"}"#.utf8)).app
+      await #expect(throws: AgentError.self) {
+        try await Planner.plan("Make the selected text uppercase", dictated: true, foreground: app)
+      }
+    }
+  }
 }

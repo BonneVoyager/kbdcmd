@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 /// A single synthetic app. Each run gets a fresh copy. No file, Accessibility
@@ -9,6 +10,7 @@ import Foundation
     let enabled: Bool?
     let focused: Bool?
     let writable: Bool?
+    var selection: String?
     let confirmable: Bool?
     let searchButton: Int?
     let pressable: Bool?
@@ -20,7 +22,7 @@ import Foundation
     var value: String?
 
     var summary: InterfaceSummary.Control {
-      .init(role: role, label: label, enabled: enabled, focused: focused ?? false)
+      .init(role: role, label: label, enabled: enabled, focused: focused ?? false, selected: selected)
     }
   }
 
@@ -31,6 +33,8 @@ import Foundation
     let active: Bool?
     let dialog: Bool?
     let findVisible: Bool?
+    let displays: Int?
+    let minimizedWindows: Int?
     let controls: [Control]?
     let afterPress: [Control]?
     let controlsReadyAfter: Int?
@@ -42,11 +46,15 @@ import Foundation
     let pageReadyAfter: Int?
     let disabledMenus: [String]?
     let menus: [[String]]?
+    let tabs: Int?
     let folder: String?
     let items: [String]?
+    let downloadDates: [String: TimeInterval]?
     let truncated: Bool?
     let localNotes: Bool?
     let documents: [String]?
+    let notes: [String]?
+    let output: SoundOutput?
     let fault: Fault?
 
     enum Fault: String, Decodable {
@@ -57,19 +65,26 @@ import Foundation
 
   private let fixture: Fixture
   public let app: AgentApp
+  package var simulatedOutput: SoundOutput?
+  public var deviceControls: (any DeviceControls)? { simulatedOutput == nil ? nil : self }
   private var controls: [Control]
   private var running: Bool
   var active = false
   private var dialog: Bool
+  private var minimizedWindows: Int
+  private var fullScreen = false
+  private var tabCount: Int?
   private var findVisible = false
   private var menus: [[String]]
   private var address: URL?
   private var page: Page?
   private var documentID = 0
+  public private(set) var windowFrame = CGRect(x: 100, y: 120, width: 800, height: 600)
   private var pageReadCount = 0
   private var observingPage = false
   private var observingWindow = false
   public private(set) var enteredSearchText: String?
+  package private(set) var enteredFieldText: String?
   public private(set) var controlActions: [UIAction] = []
   private var revision = 0
   private var entries: [String]
@@ -92,9 +107,12 @@ import Foundation
     didPerform?(self, change)
   }
 
-  public init(data: Data) throws {
+  public init(data: Data, initiallyActive: Bool? = nil) throws {
     let fixture = try JSONDecoder().decode(Fixture.self, from: data)
     self.fixture = fixture
+    tabCount = fixture.tabs
+    simulatedOutput = fixture.output
+    minimizedWindows = min(max(fixture.minimizedWindows ?? 0, 0), 100)
     let target: AgentApp?
     if let id = fixture.bundleIdentifier {
       target = AgentApp.thirdParty(name: fixture.app, identifier: id)
@@ -106,11 +124,11 @@ import Foundation
     controls = fixture.controls ?? []
     page = fixture.page
     running = fixture.running ?? true
-    active = running && fixture.active == true
+    active = running && (initiallyActive ?? fixture.active) == true
     dialog = fixture.dialog ?? false
     findVisible = fixture.findVisible ?? false
     menus = fixture.menus ?? []
-    entries = app == .textEdit ? fixture.documents ?? [] : []
+    entries = app == .textEdit ? fixture.documents ?? [] : (app == .notes ? fixture.notes ?? [] : [])
   }
 
   public func checkTarget(_ app: AgentApp) throws {
@@ -129,6 +147,7 @@ import Foundation
     }
   }
 
+  public var apps: [AgentApp] { [app] }
   public func runningApps() throws -> [AgentApp] { running ? [app] : [] }
 
   public func activity(of app: AgentApp) throws -> AppActivity {
@@ -136,14 +155,47 @@ import Foundation
     return running ? (active ? .active : .background) : .closed
   }
 
-  public func inspect(_ app: AgentApp, matching title: String?) throws -> InterfaceSummary {
+  public func selection(in app: AgentApp, forEditing: Bool) throws -> EditableSelection {
+    try verifySpokenTarget(app)
+    let fields = controls.indices.filter { controls[$0].focused == true }
+    guard !dialog, fields.count == 1, let index = fields.first,
+          [.editor, .textField].contains(controls[index].role),
+          controls[index].enabled == true,
+          !forEditing || (controls[index].writable == true && fixture.fault != .readOnly),
+          !NativeGoal.isSensitive(controls[index].label ?? ""),
+          let selected = controls[index].selection else { throw EditableSelection.unavailable }
+    return try EditableSelection(text: selected) { [self] replacement in
+      guard forEditing else { throw EditableSelection.unavailable }
+      return PreparedStep(target: app.approvalName, execute: { [self] in
+        try verifySpokenTarget(app)
+        guard fixture.fault != .fieldChanged, controls.indices.contains(index),
+              controls[index].selection == selected else { throw AgentError.stale }
+        recordControl(.editSelection)
+        if fixture.fault != .noEffect {
+          enteredFieldText = fixture.fault == .wrongText ? "" : replacement
+          controls[index].selection = nil
+        }
+      }, check: { [self] in
+        guard enteredFieldText == replacement else { throw AgentError(.verificationFailed, "The selected text did not change as expected.") }
+        return .verified
+      })
+    }
+  }
+
+  public func inspect(_ app: AgentApp, matching title: String?, forVoice: Bool) throws -> InterfaceSummary {
     try require(app, needsWindow: false)
     let state = try activity(of: app)
     if !running { return InterfaceSummary(activity: state, window: .none) }
-    var controls = self.controls.map(\.summary)
+    var controls = self.controls.map { control in
+      if forVoice, control.role == .button, control.pressable == false {
+        return InterfaceSummary.Control(role: .button, label: control.label, enabled: false)
+      }
+      return control.summary
+    }
     if findVisible { controls.append(.init(role: .searchField, enabled: true, focused: true)) }
     return InterfaceSummary(activity: state, window: dialog ? .dialog : .regular,
-                            controls: controls.filter { $0.matches(title) }, truncated: fixture.truncated ?? false)
+                            controls: controls.filter { $0.matches(title) }, truncated: fixture.truncated ?? false,
+                            forVoice: forVoice)
   }
 
   private func hasButton(_ title: String) throws -> Bool {
@@ -221,20 +273,65 @@ import Foundation
     }
   }
 
-  public func currentFolder() throws -> Folder {
+  private var openedFolder: FinderLocation?
+
+  public func currentFolder(includeDownloadDates: Bool = false) throws -> Folder {
     try require(.finder)
+    if let openedFolder, openedFolder.rawValue != fixture.folder {
+      return Folder(name: openedFolder.rawValue, items: [])
+    }
     guard let name = fixture.folder, let items = fixture.items else {
       throw AgentError(.unsupported, "No folder is selected in the fixture.")
     }
-    return Folder(name: name, items: items, truncated: fixture.truncated ?? false)
+    let dates = includeDownloadDates ? fixture.downloadDates?.mapValues(Date.init(timeIntervalSince1970:)) : nil
+    return Folder(name: name, items: items, truncated: fixture.truncated ?? false, downloadDates: dates ?? [:]) { [self] item in
+      guard items.contains(item) else { throw AgentError.stale }
+      return PreparedStep(target: name, execute: { [self] in
+        guard active && fixture.fault != .stale else { throw AgentError.stale }
+        recordControl(.select)
+      }, check: { [self] in
+        fixture.fault == .noEffect ? .pending : .verified
+      })
+    }
   }
 
   public func prepare(_ change: Change) throws -> PreparedStep {
     let expectedRevision = revision
     let app = self.app
     var source: UIFact?
+    let originalFrame = windowFrame
+    let originalTabs = tabCount
+    let originalMinimizedCount = minimizedWindows
+    var proposedFrame: CGRect?
     var target = fixture.folder.map { "\(app.approvalName) → \($0)" } ?? app.approvalName
     switch change {
+    case .openFolder(let folder):
+      try checkTarget(.finder)
+      guard !dialog else { throw AgentError.stale }
+      target = "Finder → " + folder.rawValue
+    case .newBrowserTab(let requested):
+      try require(requested)
+      guard active, !dialog, let originalTabs, (1...200).contains(originalTabs),
+            fixture.menus?.filter({ $0 == ["File", "New Tab"] }).count == 1 else {
+        throw AgentError(.unsupported, "Cannot verify the browser tabs and New Tab command.")
+      }
+    case .setFullScreen(let requested, _):
+      try require(requested)
+      guard !dialog, fixture.fault != .readOnly else { throw AgentError(.unsupported, "Choose a regular window.") }
+    case .setMinimized(let requested, let minimized):
+      try require(requested)
+      guard !dialog, fixture.fault != .readOnly else { throw AgentError(.unsupported, "Choose a regular window.") }
+      if !minimized {
+        guard minimizedWindows > 0 else { throw AgentError(.unsupported, "No minimized window found.") }
+        guard minimizedWindows == 1 else { throw AgentError(.ambiguousTarget, "More than one window is minimized.") }
+      }
+    case .arrangeWindow(let requested, let layout, let main):
+      try require(requested)
+      let screens = (0..<min(max(1, fixture.displays ?? 1), 8)).map { CGRect(x: $0 * 1440, y: 24, width: 1440, height: 840) }
+      proposedFrame = try layout.frame(in: screens, current: originalFrame, mainDisplay: main)
+      guard !dialog, fixture.fault != .readOnly else {
+        throw AgentError(.unsupported, "Choose a movable window without a dialog.")
+      }
     case .activate(let requested):
       try checkTarget(requested)
     case .web(let requested, let action):
@@ -288,6 +385,23 @@ import Foundation
       switch change {
       case .pressButton:
         if let after = fixture.afterPress, fixture.fault != .noEffect { controls = after }
+      case .newBrowserTab:
+        if fixture.fault != .noEffect, let originalTabs {
+          tabCount = originalTabs + 1
+          page = nil
+        }
+      case .setFullScreen(_, let enabled):
+        if fixture.fault != .noEffect { fullScreen = enabled }
+      case .setMinimized(_, let minimized):
+        if fixture.fault != .noEffect { minimizedWindows += minimized ? 1 : -1 }
+      case .arrangeWindow:
+        if fixture.fault != .noEffect, let proposedFrame { windowFrame = proposedFrame }
+      case .openFolder(let location):
+        if fixture.fault != .noEffect {
+          openedFolder = location
+          running = true
+          active = true
+        }
       case .activate:
         running = true
         active = true
@@ -324,6 +438,16 @@ import Foundation
         guard revision == expectedRevision + 1, active else { throw AgentError.stale }
         let matches = buttons(named: name)
         return matches.isEmpty || (matches.count == 1 && matches[0].enabled == false) ? .verified : .pending
+      case .newBrowserTab:
+        guard let originalTabs, tabCount == originalTabs + 1 else { return .pending }
+        return .verified
+      case .setFullScreen(_, let enabled):
+        return fullScreen == enabled ? .verified : .pending
+      case .setMinimized(_, let minimized):
+        return minimizedWindows == originalMinimizedCount + (minimized ? 1 : -1) ? .verified : .pending
+      case .arrangeWindow:
+        return windowFrame == proposedFrame ? .verified : .pending
+      case .openFolder(let location): return active && openedFolder == location ? .verified : .pending
       case .activate: return active && running ? .verified : .pending
       case .showFind, .pressFindButton: return findVisible ? .verified : .pending
       case .setSidebar(let visible): return try sidebarVisible() == visible ? .verified : .pending
@@ -336,7 +460,10 @@ import Foundation
         guard let page else { return .navigation(.documentMissing) }
         do { return try document(on: page).verification(of: url) }
         catch let loading as PageNotReady { return .navigation(loading.observation) }
-      case .newNote(let text), .newTextDocument(let text):
+      case .newNote(nil), .newTextDocument(nil):
+        guard active, entries.count == oldCount + 1, entries.last == "", fixture.fault != .readOnly else { return .pending }
+        return .verified
+      case .newNote(let text?), .newTextDocument(let text?):
         guard entries.count == oldCount + 1 else { return .pending }
         let editorRevision = revision
         return .next(PreparedStep(target: target) { [self] in
@@ -449,6 +576,7 @@ import Foundation
       let actual = owner.fixture.fault == .wrongText ? String(value.dropLast()) : value
       owner.controls[element.node].value = actual
       if element.role == .searchField { owner.enteredSearchText = actual }
+      else { owner.enteredFieldText = actual }
     }
 
     func submitSearch(_ field: NativeElement<Int>, query: String) throws {
@@ -486,7 +614,7 @@ import Foundation
       }
     }
 
-    func scroll(_ element: NativeElement<Int>, to position: Double) throws {
+    func scroll(_ element: NativeElement<Int>, to position: Double, byPage: Bool) throws {
       guard owner.active, element.writable, element.role == .scrollBar else { throw AgentError.stale }
       owner.recordControl(.scroll)
       revision = owner.revision
@@ -559,9 +687,9 @@ extension FixtureComputer: PageSurface {
     }
   }
 
-  public func inspectPage(_ app: AgentApp, matching title: String?, searchOnly: Bool) throws -> PageSummary {
+  public func inspectPage(_ app: AgentApp, matching title: String?, read: PageRead) throws -> PageSummary {
     try require(app)
-    return try initialSnapshot(searchOnly ? .searchFields : .overview).summary(matching: title)
+    return try initialSnapshot(read).summary(matching: title)
   }
 
   package func snapshot(_ read: PageRead, frontmost: Bool) throws -> PageSnapshot<Int> {
@@ -633,5 +761,27 @@ extension FixtureComputer: PageSurface {
     case .click:
       if let after = page?.controls[control.node].afterPage ?? fixture.afterPage { page = after }
     }
+  }
+}
+
+extension FixtureComputer: DeviceControls {
+  public func report(_ question: DeviceRequest) throws -> String {
+    switch question {
+    case .battery: return "Battery · 75% · charging"
+    case .systemVersion: return "macOS 26.0"
+    case .displays: return "Active displays · \(fixture.displays ?? 1)"
+    default: throw AgentError.stale
+    }
+  }
+
+  public func soundOutput() throws -> SoundOutput {
+    guard let simulatedOutput else { throw AgentError.stale }
+    return simulatedOutput
+  }
+
+  public func changeOutput(from current: SoundOutput, to target: SoundOutput) throws {
+    guard simulatedOutput == current else { throw AgentError.stale }
+    recordControl(.adjustOutput)
+    simulatedOutput = target
   }
 }

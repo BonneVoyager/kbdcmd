@@ -11,10 +11,24 @@ public enum NativeGoal: Equatable, Sendable {
   case toggle(String, on: Bool)
   case select(String)
   case selectRow(String)
+  case selectItem(String)
   case choose(String, from: String)
   case scroll(Direction)
 
-  public enum Direction: String, Sendable { case up, down }
+  public enum Direction: String, Sendable {
+    case up, down, top = "to the top", bottom = "to the bottom", pageUp = "up one page", pageDown = "down one page"
+
+    var byPage: Bool { self == .pageUp || self == .pageDown }
+
+    func destination(from position: Double) -> Double {
+      switch self {
+      case .up, .pageUp: max(position - 0.2, 0)
+      case .down, .pageDown: min(position + 0.2, 1)
+      case .top: 0
+      case .bottom: 1
+      }
+    }
+  }
   public enum SearchMode: Sendable { case fillOnly, run }
 
   // Keep literal arguments out of the model's decision context.
@@ -27,8 +41,8 @@ public enum NativeGoal: Equatable, Sendable {
     case .fill: "Fill the named field once, empty only. Never submit."
     case .read: "Read a short named field only."
     case .toggle(_, let on): "Set the requested switch \(on ? "on" : "off") only if needed."
-    case .select, .selectRow, .choose: "Select the exact requested option only if needed."
-    case .scroll(let direction): "Scroll \(direction.rawValue) one step."
+    case .select, .selectItem, .selectRow, .choose: "Select the exact requested option only if needed."
+    case .scroll(let direction): "Scroll \(direction.rawValue)."
     }
   }
 
@@ -40,7 +54,12 @@ public enum NativeGoal: Equatable, Sendable {
     case .typeSearch, .prepareSearch, .submitSearch: .searchField
     case .typeText, .readText: .textField
     case .toggle: .toggle
-    case .select: if case .selectRow = self { .row } else { .radioButton }
+    case .select:
+      switch self {
+      case .selectRow: .row
+      case .selectItem: nil
+      default: .radioButton
+      }
     case .scroll: .scrollBar
     default: nil
     }
@@ -54,7 +73,7 @@ public enum NativeGoal: Equatable, Sendable {
     case .fill: .typeText
     case .read: .readText
     case .toggle: .toggle
-    case .select, .selectRow, .choose: .select
+    case .select, .selectItem, .selectRow, .choose: .select
     case .scroll: .scroll
     }
   }
@@ -68,7 +87,7 @@ public enum NativeGoal: Equatable, Sendable {
     case .fill: "Fill the named empty text field with supplied text"
     case .read: "Read the text from the named field"
     case .toggle: "Set a named switch to the requested on or off state"
-    case .select, .selectRow, .choose: "Select a named option"
+    case .select, .selectItem, .selectRow, .choose: "Select a named option"
     case .scroll: "Scroll the window in the requested direction"
     }
   }
@@ -82,7 +101,7 @@ public enum NativeGoal: Equatable, Sendable {
     case .fill: "Verified the text in the requested field. Enter was not pressed."
     case .read: "Read the requested field."
     case .toggle(_, let on): "Verified that the switch is \(on ? "on" : "off")."
-    case .select, .selectRow, .choose: "Verified the requested selection."
+    case .select, .selectItem, .selectRow, .choose: "Verified the requested selection."
     case .scroll(let direction): "Verified scrolling \(direction.rawValue) or reaching the end of the range."
     }
   }
@@ -105,21 +124,22 @@ public enum NativeGoal: Equatable, Sendable {
       return "Read up to 1,024 bytes from the “\(name)” field in \(app.rawValue) and display the result."
     case .toggle(let name, let on):
       return "Turn \(on ? "on" : "off") “\(name)” in \(app.rawValue) if needed."
-    case .select(let name):
+    case .select(let name), .selectItem(let name):
       return "Select “\(name)” in \(app.rawValue) if needed."
     case .selectRow(let name):
       return "Select the row “\(name)” in \(app.rawValue) without opening it."
     case .choose(let option, let picker):
       return "Open the “\(picker)” dropdown in \(app.rawValue) and select “\(option)” if needed."
     case .scroll(let direction):
-      return "Scroll \(direction.rawValue) by up to 20% of the vertical range in \(app.rawValue)."
+      let step = direction == .up || direction == .down ? " by up to 20% of the vertical range" : ""
+      return "Scroll \(direction.rawValue)\(step) in \(app.rawValue)."
     }
   }
 
   package static let searchNames: Set<String> = ["search", "show search", "find", "szukaj", "znajdź"]
 
-  static func isSensitive(_ label: String) -> Bool {
-    label.range(of: #"(?i)\b(?:pass(?:word|code|phrase|key)s?|credentials?|pins?|secrets?|tokens?|keychains?|one.time|otp|2fa|api keys?|private keys?|verification codes?|credit cards?|security codes?|address bar|url|hasł[oa]|kod|log ?in|sign ?in)\b"#,
+  package static func isSensitive(_ label: String) -> Bool {
+    label.range(of: #"(?i)\b(?:pass(?:word|code|phrase|key)s?|credentials?|pins?|secrets?|tokens?|keychains?|one.time|otp|2fa|api keys?|private keys?|verification codes?|credit cards?|debit cards?|bank account numbers?|routing numbers?|security codes?|address bar|url|hasł[oa]|kod|log ?in|sign ?in)\b"#,
                 options: .regularExpression) != nil
   }
 
@@ -130,12 +150,19 @@ public enum NativeGoal: Equatable, Sendable {
       && path.dropFirst().allSatisfy(searchNames.contains)
   }
 
-  package func validate(in app: AgentApp) throws {
+  package static func validateScope(_ app: AgentApp) throws {
     let excluded = ["com.google.chrome", "org.mozilla.firefox", "com.microsoft.edgemac", "company.thebrowser.browser",
                     "com.apple.terminal", "com.googlecode.iterm2", "dev.warp.warp-stable"]
-    guard !app.isBrave, app != .safari, app != .settings, !excluded.contains(app.identifier.lowercased()) else {
+    guard !app.isBrave, app != .safari, !app.limitsInteraction, !excluded.contains(app.identifier.lowercased()) else {
       throw AgentError(.unsupported, "This app needs a dedicated control adapter.")
     }
+  }
+
+  package func validate(in app: AgentApp) throws {
+    // Only the pinned document's vertical scrollbar is accessible through
+    // this operation. Browser text, buttons and menus stay out of scope.
+    if case .scroll = self, app == .safari || app.isBrave { return }
+    try Self.validateScope(app)
     func validateField(_ name: String) throws {
       try PageAction.validateName(name)
       guard !Self.isSensitive(name) else {
@@ -160,7 +187,7 @@ public enum NativeGoal: Equatable, Sendable {
       try validateLine(text)
     case .read(let name):
       try validateField(name)
-    case .toggle(let name, _), .select(let name), .selectRow(let name):
+    case .toggle(let name, _), .select(let name), .selectItem(let name), .selectRow(let name):
       try ButtonTarget.validate(name, in: app)
     case .choose(let option, let picker):
       try ButtonTarget.validate(option, in: app)
@@ -187,14 +214,22 @@ extension Planner {
   /// Filling a search box never submits the query. Accept an explicit
   /// no-submit qualifier only at the end of the instruction.
   static func withoutSubmitQualifier(_ request: String) -> String {
-    request.replacingOccurrences(
-      of: #"(?i),? (?:but )?(?:without (?:pressing|hitting) (?:return|enter)|without submitting(?: it)?|(?:don['’]t|do not) (?:submit(?: it)?|press (?:enter|return)|search)(?: yet)?|leave it unsubmitted)[.!?]?\z"#,
+    let key = #"(?:the )?(?:return|enter)(?: key)?"#
+    let subject = #"(?: it| (?:the |this )?(?:search|query))?"#
+    let without = #"without (?:actually )?(?:(?:pressing|hitting) \#(key)|submitting\#(subject)|running the search)"#
+    let negative = #"(?:don['’]?t|do not) (?:actually )?(?:submit\#(subject)|(?:press|hit) \#(key)|(?:run the )?search)"#
+    let field = #"the (?:search )?(?:box|bar|field)"#
+    let fill = #"(?:just|only) (?:fill (?:in )?\#(field)|type (?:it|the query)(?: in)?)"#
+    let leave = #"(?:leave it (?:unsubmitted|in \#(field))|no (?:pressing |hitting )?\#(key))"#
+    let instruction = #"(?:and |but )?(?:please )?(?:\#(without)|\#(negative)|\#(leave)|\#(fill))"#
+    return request.replacingOccurrences(
+      of: #"(?i)[,.]? (?:\#(instruction)|and wait)(?: yet)?(?:,? please)?[.!?]?\z"#,
       with: "", options: .regularExpression)
   }
 
-  static func nativeCommand(_ request: String, apps: [AgentApp]) throws -> Command? {
+  static func nativeCommand(_ request: String, apps: [AgentApp], spoken: Bool = false) throws -> Command? {
     let searchRequest = withoutSubmitQualifier(request)
-    let literal = #"["“]([^"“”]+)["”]"#
+    let literal = spoken ? #"(?:["“]([^"“”]+)["”]|([^"“”]+?))"# : #"["“]([^"“”]+)["”]"#
     let box = #" (?:the |a )?(?:\#(literal) )?search (?:box|field|bar)"#
     let suffix = #" (?:in|on) (.+?)[.!?]?"#
     // Keep an explicit no-submit qualifier authoritative, even for
@@ -246,10 +281,6 @@ extension Planner {
        let app = try AgentApp.resolve(parts[2], additionalApps: apps) {
       return .native(app, .toggle(parts[0], on: parts[1].lowercased() == "on"))
     }
-    if let parts = request.fields(#"(?:please )?(?:select|choose) (?:the )?\#(literal)(?: tab| option)?\#(suffix)"#),
-       let app = try AgentApp.resolve(parts[1], additionalApps: apps) {
-      return .native(app, .select(parts[0]))
-    }
     if let parts = request.fields(#"(?:please )?(?:select|choose) (?:the )?\#(literal) (?:row|list item)\#(suffix)"#),
        let app = try AgentApp.resolve(parts[1], additionalApps: apps) {
       return .native(app, .selectRow(parts[0]))
@@ -257,6 +288,11 @@ extension Planner {
     if let parts = request.fields(#"(?:please )?(?:select|choose) \#(literal) from (?:the )?\#(literal)(?: dropdown| picker)?\#(suffix)"#),
        let app = try AgentApp.resolve(parts[2], additionalApps: apps) {
       return .native(app, .choose(parts[0], from: parts[1]))
+    }
+    if let parts = request.fields(#"(?:please )?(?:select|choose) (?:the )?\#(literal)(?: tab| option)?\#(suffix)"#),
+       let app = try AgentApp.resolve(parts[1], additionalApps: apps) {
+      let generic = spoken && !request.matches(#".+ (?:option|tab) (?:in|on) .+"#)
+      return .native(app, generic ? .selectItem(parts[0]) : .select(parts[0]))
     }
     if let parts = request.fields(#"(?:please )?scroll (up|down)\#(suffix)"#),
        let app = try AgentApp.resolve(parts[1], additionalApps: apps) {

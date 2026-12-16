@@ -1,0 +1,5 @@
+{
+  "app": "Brave Browser",
+  "bundleIdentifier": "com.brave.Browser",
+  "afterPage": {"url": "https://github.com/nounder/kbdcmd", "controls": []}
+}

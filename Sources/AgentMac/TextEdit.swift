@@ -4,7 +4,7 @@ import AgentKit
 import Core
 
 extension ApplicationView {
-  func newTextDocument(_ text: String) throws -> PreparedStep {
+  func newTextDocument(_ text: String?) throws -> PreparedStep {
     let before = try textEditWindows()
     let action = try newDocumentControl()
     let expected = NewDocumentWindows(before, dismissing: action.panel)
@@ -24,12 +24,12 @@ extension ApplicationView {
             editor.element(kAXWindowAttribute) == created,
             editor.get(Ax.roleAttr) == kAXTextAreaRole else { return .pending }
       guard created.attribute(kAXEditedAttribute) as? Bool != true else { throw AgentError.stale }
-      return .next(fillBlankEditor(editor, in: created, target: target, text: text) {
+      return try checkNewEditor(editor, in: created, target: target, text: text) {
         try recheck(created)
         guard try expected.created(in: textEditWindows()) == created,
               root.element(kAXFocusedWindowAttribute) == created,
               try !created.hasFileReference() else { throw AgentError.stale }
-      })
+      }
     }
   }
 

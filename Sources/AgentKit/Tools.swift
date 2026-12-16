@@ -4,17 +4,39 @@ import Foundation
 @MainActor public protocol Computer: AnyObject {
   func checkTarget(_ app: AgentApp) throws
   func requireAccessibility() throws
+  var apps: [AgentApp] { get }
+  var deviceControls: (any DeviceControls)? { get }
   func runningApps() throws -> [AgentApp]
   func activity(of app: AgentApp) throws -> AppActivity
-  func inspect(_ app: AgentApp, matching title: String?) throws -> InterfaceSummary
-  func inspectPage(_ app: AgentApp, matching title: String?, searchOnly: Bool) throws -> PageSummary
+  func verifySpokenTarget(_ app: AgentApp) throws
+  func selection(in app: AgentApp, forEditing: Bool) throws -> EditableSelection
+  func inspect(_ app: AgentApp, matching title: String?, forVoice: Bool) throws -> InterfaceSummary
+  func inspectPage(_ app: AgentApp, matching title: String?, read: PageRead) throws -> PageSummary
   func controls(in app: AgentApp, for goal: NativeGoal) throws -> ControlSession
   func observeControl(_ goal: ControlGoal, includingMenus: Bool) throws -> ObservedControl
   func menuPaths(in app: AgentApp, matching title: String) throws -> [String]
   func listMenus(in app: AgentApp, section: String?) throws -> [String]
-  func currentFolder() throws -> Folder
+  func currentFolderName() throws -> String
+  func currentFolder(includeDownloadDates: Bool) throws -> Folder
+  func prepareReturn(to app: AgentApp) throws -> PreparedStep
   func prepare(_ change: Change) throws -> PreparedStep
   func waitForChange() async throws
+}
+
+public extension Computer {
+  func prepareReturn(to app: AgentApp) throws -> PreparedStep {
+    guard try activity(of: app) == .background else { throw AgentError.stale }
+    return try prepare(.activate(app))
+  }
+
+  func selection(in app: AgentApp, forEditing: Bool) throws -> EditableSelection { throw EditableSelection.unavailable }
+  func currentFolderName() throws -> String { try currentFolder(includeDownloadDates: false).name }
+  func verifySpokenTarget(_ app: AgentApp) throws {
+    guard try activity(of: app) == .active else { throw AgentError.stale }
+  }
+  func inspect(_ app: AgentApp, matching title: String?) throws -> InterfaceSummary {
+    try inspect(app, matching: title, forVoice: false)
+  }
 }
 
 public struct Folder {
@@ -22,7 +44,13 @@ public struct Folder {
   public let items: [String]
   public let truncated: Bool
 
-  public init(name: String, items: [String], truncated: Bool = false) {
+  let downloadDates: [String: Date]
+  let prepareSelection: (@MainActor (String) throws -> PreparedStep)?
+
+  public init(name: String, items: [String], truncated: Bool = false, downloadDates: [String: Date] = [:],
+              prepareSelection: (@MainActor (String) throws -> PreparedStep)? = nil) {
+    self.prepareSelection = prepareSelection
+    self.downloadDates = downloadDates
     self.name = name
     self.items = Array(items.prefix(100))
     self.truncated = truncated || items.count > self.items.count
@@ -31,12 +59,17 @@ public struct Folder {
 
 public enum Change: Equatable {
   case activate(AgentApp)
+  case newBrowserTab(AgentApp)
+  case openFolder(FinderLocation)
+  case setMinimized(AgentApp, Bool)
+  case setFullScreen(AgentApp, Bool)
+  case arrangeWindow(AgentApp, WindowLayout, mainDisplay: Bool = false)
   case showFind
   case pressFindButton
   case pressButton(AgentApp, String)
   case setSidebar(Bool)
-  case newNote(String)
-  case newTextDocument(String)
+  case newNote(String?)
+  case newTextDocument(String?)
   case navigate(URL, browser: AgentApp = .safari)
   case web(AgentApp, PageAction)
 }

@@ -7,7 +7,9 @@ struct Options: ParsableCommand {
     discussion: """
       Quick start
         kbdcmd-agent --doctor
-        kbdcmd-agent --dry-run "Open Notes"
+        kbdcmd-agent "What can I say?"
+        kbdcmd-agent --dry-run "Open Notes and TextEdit side by side"
+        kbdcmd-agent --dry-run "Search the web for hiking trails"
         kbdcmd-agent --dry-run "Open Finder then list the current folder"
         kbdcmd-agent --planner apple --trace "Open Calculator and TextEdit"
         kbdcmd-agent --auto-approve --fixture brave-blank 'Inspect the page in Brave then type "kbdcmd" into the search box'
@@ -84,7 +86,8 @@ struct Options: ParsableCommand {
       or add "and search" to a native search-box request. Only the matching
       field can confirm a search. A different existing query is preserved.
       Brave uses its active HTTPS page or opens Brave Search if closed or blank.
-      Web input stays unsubmitted. Apps and sites may search as you type.
+      Filling a page search box leaves Enter unpressed. Sites may search as
+      you type. "Search the web for ..." sends a query to Brave Search in Safari.
       Inspection and built-in app launches run without a prompt. Review the
       target and type yes for third-party launches, field reads, changes and
       navigation. Use --auto-approve only for a trusted task. It cannot resolve
@@ -128,12 +131,18 @@ struct Options: ParsableCommand {
   @Flag(help: .hidden)
   var dictation = false
 
+  @Option(name: .customLong("source-pid"), help: .hidden)
+  var sourcePID: Int32?
+
   @Argument(help: "A request, for example “Open Notes”.")
   var task: [String] = []
 
   func validate() throws {
+    if let sourcePID, !dictation || fixture != nil || sourcePID <= 0 {
+      throw ValidationError("A source process is only valid for a spoken command from Kbdcmd.")
+    }
     if dictation {
-      guard task.isEmpty, !doctor, !json, !dryRun, scenarios == nil, prompt == nil else {
+      guard task.isEmpty, !doctor, !json, scenarios == nil, prompt == nil else {
         throw ValidationError("Dictation accepts a single request over Kbdcmd’s private input channel.")
       }
     } else if doctor {

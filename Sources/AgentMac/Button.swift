@@ -4,6 +4,12 @@ import AgentKit
 import Core
 
 extension AXUIElement {
+  func isPressableButton(in window: AXUIElement) -> Bool {
+    let chrome = [kAXCloseButtonSubrole, kAXZoomButtonSubrole, kAXFullScreenButtonSubrole,
+                  kAXMinimizeButtonSubrole, kAXToolbarButtonSubrole]
+    return !chrome.contains(get(Ax.subroleAttr) ?? "") && canPress && element(kAXWindowAttribute) == window
+  }
+
   // Unlike a read-only summary, a click cannot silently ignore an unreadable
   // label. That button might have exactly the name we are looking for.
   func accessibleLabel() throws -> String? {
@@ -55,10 +61,7 @@ extension ApplicationView {
     let subrole = button.get(Ax.subroleAttr)
     guard let label = state.label, ButtonTarget.matches(label, name) else { throw AgentError.stale }
     try ButtonTarget.validate(label, in: app)
-    let windowControls = [kAXCloseButtonSubrole, kAXZoomButtonSubrole, kAXFullScreenButtonSubrole,
-                          kAXMinimizeButtonSubrole, kAXToolbarButtonSubrole]
-    guard !windowControls.contains(subrole ?? ""), button.canPress,
-          button.element(kAXWindowAttribute) == original else { throw ButtonTarget.disabled }
+    guard button.isPressableButton(in: original) else { throw ButtonTarget.disabled }
     try recheck(original, frontmost: false)
 
     // The title is only shown at the review prompt. Never send it to the

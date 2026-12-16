@@ -1,0 +1,13 @@
+{
+  "app": "TextEdit",
+  "active": true,
+  "controls": [
+    {
+      "role": "editor",
+      "focused": true,
+      "enabled": true,
+      "writable": true,
+      "selection": "The release notes are ready. The notes are ready for review."
+    }
+  ]
+}

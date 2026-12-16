@@ -25,7 +25,7 @@ extension AXUIElement {
 
 extension ApplicationView {
   /// Only traverse list rows for a lookup or selection. Exclude web content,
-  /// documents and secure fields. Never fetch AXValue to describe a control.
+  /// documents and secure fields. Only observe switch state for voice guidance.
   func scanControls(in window: AXUIElement, allowPartial: Bool = false, includeRows: Bool = false,
                     visit: (AXUIElement, InterfaceSummary.Control.Role) throws -> Void) throws -> Bool {
     try scan(window, allowPartial: allowPartial) { element, role, _ in
@@ -58,7 +58,7 @@ extension ApplicationView {
     }
   }
 
-  func interfaceSummary(matching title: String?) throws -> InterfaceSummary {
+  func interfaceSummary(matching title: String?, forVoice: Bool = false) throws -> InterfaceSummary {
     let activity: AppActivity = process.isActive ? .active : .background
     func front() -> AXUIElement? {
       root.element(kAXFocusedWindowAttribute) ?? root.element(kAXMainWindowAttribute)
@@ -69,8 +69,10 @@ extension ApplicationView {
     let dialog = window.get(Ax.modalAttr) == true || window.get(Ax.subroleAttr) == kAXDialogSubrole
       || window.get(Ax.subroleAttr) == kAXSystemDialogSubrole
     var controls: [InterfaceSummary.Control] = []
+    let limit = forVoice ? InterfaceSummary.discoveryLimit : InterfaceSummary.limit
     let incomplete = try scanControls(in: window, allowPartial: true, includeRows: title != nil) { element, role in
-      guard controls.count <= InterfaceSummary.limit else { return }
+      guard controls.count <= limit else { return }
+      if forVoice, ![.button, .toggle, .radioButton, .searchField].contains(role) { return }
       let label: String?
       switch role {
       case .button, .toggle, .menuButton, .radioButton, .disclosure: label = element.controlLabel
@@ -79,15 +81,18 @@ extension ApplicationView {
         label = title == nil ? nil : try element.nonSecureFieldName(isSearch: role == .searchField)
       default: label = nil
       }
-      let control = InterfaceSummary.Control(role: role, label: label, enabled: element.get(Ax.enabledAttr),
-                                             focused: focus == element)
+      var enabled = element.get(Ax.enabledAttr)
+      if forVoice, role == .button, !element.isPressableButton(in: window) { enabled = false }
+      let state = forVoice && role == .toggle ? element.selection(for: role) : nil
+      let control = InterfaceSummary.Control(role: role, label: label, enabled: enabled,
+                                             focused: focus == element, selected: state)
       if control.matches(title) { controls.append(control) }
     }
     guard !process.isTerminated, try app.running(at: app.bundle()) == process, front() == window else {
       throw AgentError.stale
     }
     return InterfaceSummary(activity: activity, window: dialog ? .dialog : .regular,
-                            controls: controls, truncated: incomplete)
+                            controls: controls, truncated: incomplete, forVoice: forVoice)
   }
 
   private func findControls(in original: AXUIElement) throws -> (visible: Bool, button: AXUIElement?) {

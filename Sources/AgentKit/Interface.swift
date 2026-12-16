@@ -2,7 +2,11 @@ import Foundation
 
 /// Choices are scoped to one observation. Only the native adapter has handles.
 public enum UIAction: String, Sendable, Codable {
+  case adjustOutput = "adjust_output"
+  case openFolder = "open_folder"
   case activate = "activate_app"
+  case arrangeWindow = "arrange_window"
+  case editSelection = "edit_selection"
   case inspectMenus = "inspect_menus"
   case waitForChange = "wait_for_change"
   case askUser = "ask_user"
@@ -23,6 +27,8 @@ public enum UIAction: String, Sendable, Codable {
   case hideSidebar = "hide_sidebar"
   case newNote = "new_note"
   case newDocument = "new_document"
+  case blankNote = "blank_note"
+  case blankDocument = "blank_document"
   case setNoteText = "set_note_text"
   case setDocumentText = "set_document_text"
   case openWebsite = "open_website"
@@ -198,12 +204,14 @@ public struct InterfaceSummary {
     public let label: String?
     public let enabled: Bool?
     public let focused: Bool?
+    let selected: Bool?
 
-    public init(role: Role, label: String? = nil, enabled: Bool? = nil, focused: Bool = false) {
+    public init(role: Role, label: String? = nil, enabled: Bool? = nil, focused: Bool = false, selected: Bool? = nil) {
       self.role = role
       self.label = label
       self.enabled = enabled
       self.focused = focused
+      self.selected = role == .toggle ? selected : nil
     }
 
     fileprivate var readableLabel: String? {
@@ -235,19 +243,24 @@ public struct InterfaceSummary {
   }
 
   public static let limit = 32
+  // Inspect a wider set for duplicate labels. The spoken result still
+  // offers at most 12 choices and never sends this list to a planner.
+  package static let discoveryLimit = 200
   public let activity: AppActivity
   public let window: Window
   public let controls: [Control]
   public let truncated: Bool
 
-  public init(activity: AppActivity, window: Window, controls: [Control] = [], truncated: Bool = false) {
+  public init(activity: AppActivity, window: Window, controls: [Control] = [], truncated: Bool = false, forVoice: Bool = false) {
     self.activity = activity
     self.window = window
     let visible = controls.filter { $0.role != .secureTextField }
-    self.controls = visible.prefix(Self.limit).map {
-      Control(role: $0.role, label: $0.readableLabel, enabled: $0.enabled, focused: $0.focused ?? false)
+    let limit = forVoice ? Self.discoveryLimit : Self.limit
+    self.controls = visible.prefix(limit).map {
+      Control(role: $0.role, label: $0.readableLabel, enabled: $0.enabled, focused: $0.focused ?? false,
+              selected: forVoice ? $0.selected : nil)
     }
-    self.truncated = truncated || visible.count > Self.limit
+    self.truncated = truncated || visible.count > limit
   }
 
   func outcome(for app: AgentApp) -> Outcome {

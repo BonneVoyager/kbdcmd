@@ -1,0 +1,7 @@
+{
+  "app": "Brave Browser",
+  "bundleIdentifier": "com.brave.Browser",
+  "active": true,
+  "tabs": 2,
+  "menus": [["File", "New Tab"]]
+}

@@ -27,6 +27,15 @@ public protocol ModelProvider {
 public struct Plan: Sendable {
   public let command: Command
   public let isInferred: Bool
+  // Only for an implicit target in the first spoken goal. Later goals can refer
+  // to a previously resolved app, never to whichever app comes to the front.
+  package let foreground: AgentApp?
+
+  init(command: Command, isInferred: Bool, foreground: AgentApp? = nil) {
+    self.command = command
+    self.isInferred = isInferred
+    self.foreground = foreground
+  }
 
   /// Only review an inferred sequence if it contains a protected action.
   /// Single actions already get their own target-specific approval.
@@ -37,50 +46,109 @@ public struct Plan: Sendable {
 
 public enum Planner {
   public static func plan(_ input: String, model: (any ModelProvider)? = nil,
-                          forceModel: Bool = false, dictated: Bool = false, additionalApps: [AgentApp] = [],
+                          forceModel: Bool = false, dictated: Bool = false, foreground: AgentApp? = nil,
+                          previousApplication: AgentApp? = nil, additionalApps: [AgentApp] = [], numberedButtons: [String] = [],
                           onSuggestion: (Route) -> Void = { _ in }) async throws -> Plan {
     try Task.checkCancellation()
-    let request = input.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !request.isEmpty, request.utf8.count <= 2_048, !request.contains(where: \.isNewline),
-          request.rangeOfCharacter(from: .controlCharacters) == nil
+    let input = input.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !input.isEmpty, input.utf8.count <= 2_048, !input.contains(where: \.isNewline),
+          input.rangeOfCharacter(from: .controlCharacters) == nil
     else { throw AgentError(.invalidInput, "Enter one request on a single line, up to 2,048 bytes.") }
 
+    let request = dictated ? try spokenRequest(input) : input
+    if let parts = request.fields(#"(?:(?:open|create|make|start) (?:a )?)?new tab(?: in (brave(?: browser)?|safari))?[.?!]?"#) {
+      let browser = try parts.first.map { try AgentApp.resolve($0, additionalApps: additionalApps) } ?? (dictated ? foreground : nil)
+      guard let browser, browser == .safari || browser.isBrave else {
+        throw AgentError(.unsupported, "Open a browser window and say “New tab in Safari” or “New tab in Brave”.")
+      }
+      return Plan(command: .newBrowserTab(browser), isInferred: false, foreground: parts.isEmpty ? foreground : nil)
+    }
+    if let device = try DeviceRequest.parse(request) {
+      return Plan(command: .device(device), isInferred: false)
+    }
+    if let answer = try LocalAnswer.parse(request) {
+      return Plan(command: .localAnswer(answer), isInferred: false)
+    }
+    if dictated, let plan = try VoiceGuide.chooseButton(request, offered: numberedButtons, foreground: foreground) {
+      return plan
+    }
+    if dictated, request.matches(#"(?:(?:switch|go|take me) (?:back )?to (?:the |my )?(?:last|previous) (?:app|application)|switch back)[.?!]?"#) {
+      guard let foreground, let previousApplication, previousApplication != foreground else {
+        throw AgentError(.unsupported, "Switch between two running apps with voice commands enabled, then ask again.")
+      }
+      return Plan(command: .switchBack(previousApplication), isInferred: false, foreground: foreground)
+    }
+    if dictated, let target = SelectionDraft.parse(request) {
+      guard let foreground else { throw EditableSelection.unavailable }
+      let command = Command.draftSelection(foreground, target)
+      try command.validate()
+      return Plan(command: command, isInferred: false, foreground: foreground)
+    }
+    if dictated, let question = SelectionQuestion.parse(request) {
+      guard let foreground else { throw EditableSelection.unavailable }
+      let command = Command.readSelection(foreground, question)
+      try command.validate()
+      return Plan(command: command, isInferred: false, foreground: foreground)
+    }
+    if dictated, let edit = try SelectionEdit.parse(request) {
+      guard let foreground else { throw EditableSelection.unavailable }
+      let command = Command.editSelection(foreground, edit)
+      try command.validate()
+      return Plan(command: command, isInferred: false, foreground: foreground)
+    }
+    if dictated, let command = try quickCapture(request) {
+      try command.validate()
+      return Plan(command: command, isInferred: false)
+    }
+    if let query = try TranscriptQuery.parse(request) {
+      return Plan(command: .searchTranscripts(query), isInferred: false)
+    }
+    if let help = try VoiceGuide.plan(request, foreground: dictated ? foreground : nil, apps: additionalApps) {
+      return help
+    }
     return try await compose(request, model: model, forceModel: forceModel, dictated: dictated,
-                             additionalApps: additionalApps, onSuggestion: onSuggestion)
+                             foreground: dictated ? foreground : nil, additionalApps: additionalApps, onSuggestion: onSuggestion)
   }
 
   static func single(_ request: String, model: (any ModelProvider)?, forceModel: Bool,
                      additionalApps: [AgentApp], onSuggestion: (Route) -> Void,
                      allowInference: Bool = false, previousApp: AgentApp? = nil,
-                     submitSearch: Bool = false) async throws -> Plan {
-    var direct = try parse(request, additionalApps: additionalApps)
+                     submitSearch: Bool = false, dictated: Bool = false, foreground: AgentApp? = nil) async throws -> Plan {
+    if dictated, let (command, implicit) = try spokenAction(request, in: previousApp ?? foreground, apps: additionalApps) {
+      let action = submitSearch ? try command.submittingQuery() : command
+      try action.validate()
+      return Plan(command: action, isInferred: false, foreground: implicit ? foreground : nil)
+    }
+    var direct = try parse(request, additionalApps: additionalApps, spoken: dictated)
     if submitSearch, let command = direct { direct = try command.submittingQuery() }
     try direct?.validate()
     if direct == nil, let model {
-      let intent = try BoundIntent(request, apps: additionalApps, previousApp: previousApp)
-      if let plan = try await intent?.interpret(with: model, submitSearch: submitSearch, onSuggestion: onSuggestion) {
+      let intent = try BoundIntent(request, apps: additionalApps, previousApp: previousApp ?? foreground)
+      let usesForeground = foreground != nil && previousApp == nil && intent?.inheritedApp == true
+      if !usesForeground, let plan = try await intent?.interpret(with: model, submitSearch: submitSearch, onSuggestion: onSuggestion) {
         return plan
       }
       // Resolve an entire data flow before considering a single in-window
       // outcome. A quoted note title, for example, is never a field value.
-      if allowInference, intent?.app.isThirdParty != true, let planner = model as? any TaskPlanner,
+      if allowInference, usesForeground || intent?.app.isThirdParty != true, let planner = model as? any TaskPlanner,
          let plan = try await inferredWorkflow(request, model: planner, onSuggestion: onSuggestion) {
         return plan
       }
       if let intent, let planner = model as? any GoalPlanner,
-         let plan = try await intent.interpretGoal(with: planner, submitSearch: submitSearch, onSuggestion: onSuggestion) {
-        return plan
+         let plan = try await intent.interpretGoal(with: planner, submitSearch: submitSearch,
+                                                   windowOnly: usesForeground, onSuggestion: onSuggestion) {
+        return Plan(command: plan.command, isInferred: plan.isInferred, foreground: usesForeground ? foreground : nil)
       }
       // The remaining classifiers only know the built-in vocabulary.
       // Never pass an unbound installed app name into those prompts.
-      if intent?.app.isThirdParty == true { throw clarification }
+      if !usesForeground && intent?.app.isThirdParty == true { throw clarification }
     }
     // Every explicit clause must be understood in full. Guessing a different
     // operation here could allow earlier goals to run for an impossible task.
     guard direct != nil || allowInference else {
       throw AgentError(.unsupported, "One of the goals is unsupported. Use --help for exact commands.")
     }
-    if let direct, !forceModel {
+    if let direct, !forceModel || direct.route == .workflow {
       return Plan(command: direct, isInferred: false)
     }
     guard let model else {
@@ -97,6 +165,9 @@ public enum Planner {
     // Keep an imperative label such as “New Note” out of the instruction.
     // Installed filenames and button labels are data, never planner instructions.
     let intent = switch direct {
+    case .openFolder: "Open a named folder in Finder"
+    case .queryFolder: "List matching files in the current Finder folder"
+    case .arrangeWindow, .setMinimized, .setFullScreen, .sideBySide: "Move or resize the named application window"
     case .native(_, let goal): goal.intent
     case .inspectPage(_, nil): "Inspect the active web page in Brave"
     case .inspectPage: "Locate a named control on the web page in Brave"
@@ -115,6 +186,9 @@ public enum Planner {
     }
     let scope: IntentScope = switch direct {
     case .native(_, let goal): .bound([goal.route])
+    case .openFolder: .bound([.openFolder])
+    case .queryFolder: .bound([.listFolder])
+    case .arrangeWindow, .setMinimized, .setFullScreen, .sideBySide: .bound([.arrangeWindow])
     case .listMenus: .bound([.listMenus])
     case .inspectPage, .web: .page
     case .openWebsite(_, let browser) where browser.isBrave: .page
@@ -141,10 +215,14 @@ public enum Planner {
         throw AgentError(.unsupported, "Opening the app would leave part of the request unfinished. See --help for supported tasks.")
       }
       command = .open(apps[0])
-    case .listApps where apps.isEmpty && request.matches(#".*\b(?:apps|applications)\b.*"#): command = .listApps
-    case .listFolder where apps == [.finder]: command = .listFolder
-    case .inspectUI where apps.count == 1: command = .inspectUI(apps[0])
-    case .showFind where apps == [.textEdit]: command = .showFind
+    // An app name alone is not evidence that the speaker asked for a UI
+    // inventory. Don't claim success for an unrelated, unsupported task.
+    case .listApps where apps.isEmpty && request.matches(#".*\b(?:what|which|show|list)\b.*\b(?:apps|applications)\b(?: (?:are )?(?:open|running|active))?[?.!]?"#):
+      command = .listApps
+    case .inspectUI where apps.count == 1 && request.matches(#".*\b(?:inspect|controls|interface|ui|visible buttons|on screen)\b.*"#):
+      command = .inspectUI(apps[0])
+    case .showFind where apps == [.textEdit] && request.matches(#".*\b(?:find|search) (?:field|bar|box|dialog)\b.*"#):
+      command = .showFind
     default: throw clarification
     }
     return Plan(command: command, isInferred: true)
@@ -154,7 +232,7 @@ public enum Planner {
     AgentError(.ambiguousTarget, "Please specify one supported action and its exact target. See --help for examples.")
   }
 
-  static func parse(_ request: String, additionalApps: [AgentApp]) throws -> Command? {
+  static func parse(_ request: String, additionalApps: [AgentApp], spoken: Bool = false) throws -> Command? {
     func resolve(_ name: String) throws -> AgentApp? {
       try AgentApp.resolve(name, additionalApps: additionalApps)
     }
@@ -169,8 +247,14 @@ public enum Planner {
     if let parts = request.fields(#"(?:list|inspect|show) (?:the )?(?:menus|["“]([^"“”]+)["”] menu) in (.+?)[.!?]?"#) {
       return try .listMenus(requiredApp(parts.last!), section: parts.count == 2 ? parts[0] : nil)
     }
+    if let folder = finderCommand(request) { return folder }
+    if request.matches(#"(?:start|create|make|open) (?:a )?(?:new|fresh|blank|unsaved) (?:text ?edit (?:document|window)|document in text ?edit)"#) {
+      return .writeTextEdit(nil)
+    }
+    if let window = try windowCommand(request, apps: additionalApps) { return window }
+    if let site = try webNavigation(request, spoken: spoken, apps: additionalApps) { return site }
     if let page = try parseBrave(request, additionalApps: additionalApps) { return page }
-    if let native = try nativeCommand(request, apps: additionalApps) { return native }
+    if let native = try nativeCommand(request, apps: additionalApps, spoken: spoken) { return native }
     // Split off the app first so unquoted labels such as “Zoom In” work.
     let press = #"(?:click|press) (?:on )?(.+)"#
     if let fields = request.fields(#"(?:please )?"# + press + #" (?:in|on) (.+)"#) {
@@ -183,7 +267,7 @@ public enum Planner {
     if request.matches(#"(?:please )?(?:click|press)\b.*"#) {
       throw AgentError(.unsupported, "Specify one named button and an exact app, for example Click “Back” in Preview.")
     }
-    if let fields = request.fields(#"(?:open|launch|activate|focus|switch to) (.+?)"#)
+    if let fields = request.fields(#"(?:open|launch|activate|focus|switch to|take me to) (.+?)"#)
       ?? request.fields(#"bring (.+?) (?:to (?:the )?front|forward)"#),
        let app = try resolve(fields[0]) { return .open(app) }
     if request.matches(#"(?:open|focus|launch|activate|open it|switch to it)"#) { throw clarification }
@@ -214,15 +298,13 @@ public enum Planner {
        let url = try websiteAddress(fields[1], explicitSite: fields.count == 3 || fields[0].lowercased() == "visit") {
       return .openWebsite(url)
     }
+    if spoken, let fields = request.fields(#"(?:open notes and )?(?:make|create|add|write) (?:a )?(?:new )?(?:local )?note(?: in notes)? (?:called|titled|named) ([^"“”]+?)(?:,)? (?:with (?:the )?(?:(?:body|text)[: ,]+)?|saying |that says )([^"“”]+)"#) {
+      return .createNote(title: fields[0], body: fields[1])
+    }
     if let fields = request.fields(#"(?:open notes and )?(?:make|create) (?:a )?(?:local )?note(?: in notes)? (?:called |titled )?["“]([^"”]+)["”] (?:with (?:body |text )?)?["“]([^"”]+)["”]"#) {
       return .createNote(title: fields[0], body: fields[1])
     }
-    if let fields = request.fields(#"(?:open notes and )?(?:make|create) (?:a )?shopping list(?: in notes)? with (.+)"#) {
-      let items = fields[0].replacingOccurrences(of: #"(?i),\s*(?:and )?|\s+and\s+"#, with: "\n",
-                                                 options: .regularExpression)
-      return .createNote(title: "Shopping list", body: items)
-    }
-    return nil
+    return try listNote(request)
   }
 
   private static func buttonName(_ input: String) throws -> String {
@@ -252,6 +334,15 @@ extension Command {
     case .workflow(let steps):
       guard (2...Planner.maximumGoals).contains(steps.count) else { throw Planner.invalidGoalCount }
       for (index, step) in steps.enumerated() {
+        guard ![.editSelection, .readSelection, .draftSelection].contains(step.route) else {
+          throw AgentError(.unsupported, "Use the selection as a separate task.")
+        }
+        guard step.route != .device else {
+          throw AgentError(.unsupported, "Ask about this Mac or change the volume as a separate task.")
+        }
+        guard step.route != .searchTranscripts else {
+          throw AgentError(.unsupported, "Search transcripts as a separate task.")
+        }
         guard step.route != .workflow else { throw AgentError(.invalidInput, "Nested plans are unsupported.") }
         if case .useResults(let source, let destination) = step {
           guard source >= 0, source < index, steps[source].returnsItems else { throw Planner.missingSource }
@@ -260,10 +351,18 @@ extension Command {
           try step.validate()
         }
       }
+    case .editSelection(let app, _), .readSelection(let app, _), .draftSelection(let app, _):
+      try NativeGoal.validateScope(app)
+      guard app != .finder else { throw EditableSelection.unavailable }
+      if case .editSelection(_, .replace(let value)) = self { try EditableSelection.validate(value) }
+    case .sideBySide(let left, let right):
+      guard left.identifier != right.identifier else {
+        throw AgentError(.ambiguousTarget, "Choose two different apps to place side by side.")
+      }
     case .useResults: throw Planner.missingSource
     case .clickButton(let app, let title, _):
       try ButtonTarget.validate(title, in: app)
-    case .writeTextEdit(let text):
+    case .writeTextEdit(let text?):
       try Self.validateEditorText(text)
     case .inspectPage(let app, let label):
       guard app.isBrave else { throw PageAction.unsupportedBrowser }
@@ -274,13 +373,16 @@ extension Command {
       try goal.validate(in: app)
     case .listMenus(_, let section?):
       try PageAction.validateName(section)
+    case .newBrowserTab(let app):
+      guard app == .safari || app.isBrave else { throw PageAction.unsupportedBrowser }
     case .openWebsite(let url, let browser):
       guard browser == .safari || browser.isBrave, url.absoluteString.utf8.count <= 2_048, url.normalizedWebAddress != nil else {
         throw AgentError(.unsupported, "Use an HTTPS address on the standard port without embedded credentials.")
       }
     case .createNote(let title, let body):
-      try Self.validateNoteTitle(title)
-      try Self.validateEditorText(body)
+      if let title { try Self.validateNoteTitle(title) }
+      if let body { try Self.validateEditorText(body) }
+      else if title != nil { throw AgentError(.invalidInput, "A blank note cannot have a title.") }
     case .findMenu(_, let item), .locateControl(_, let item):
       guard !item.menuLookupName.isEmpty, item.utf8.count <= 128
       else { throw AgentError(.invalidInput, "Provide one exact control or menu item name.") }
