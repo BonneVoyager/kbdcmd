@@ -40,6 +40,9 @@ import Foundation
     let controlsReadyAfter: Int?
     let windowReadyAfter: Int?
     let incompleteScans: Int?
+    let telegram: [TelegramElement]?
+    let telegramResults: [TelegramElement]?
+    let telegramMenu: [TelegramElement]?
     let page: Page?
     let afterPage: Page?
     let pageAccess: PageAccess?
@@ -63,6 +66,7 @@ import Foundation
     }
   }
 
+  private var telegramRows: [TelegramElement]?
   private let fixture: Fixture
   public let app: AgentApp
   package var simulatedOutput: SoundOutput?
@@ -110,6 +114,7 @@ import Foundation
   public init(data: Data, initiallyActive: Bool? = nil) throws {
     let fixture = try JSONDecoder().decode(Fixture.self, from: data)
     self.fixture = fixture
+    telegramRows = fixture.telegram
     tabCount = fixture.tabs
     simulatedOutput = fixture.output
     minimizedWindows = min(max(fixture.minimizedWindows ?? 0, 0), 100)
@@ -153,6 +158,74 @@ import Foundation
   public func activity(of app: AgentApp) throws -> AppActivity {
     try checkTarget(app)
     return running ? (active ? .active : .background) : .closed
+  }
+
+  public func telegram(in app: AgentApp, for request: TelegramRequest) throws -> TelegramScreen {
+    try verifySpokenTarget(app)
+    guard app.isTelegram, !dialog, let elements = telegramRows else { throw AgentError.stale }
+    let stamp = revision
+    return TelegramScreen(elements) { [self] index, action in
+      PreparedStep(target: "Telegram · " + elements[index].label, execute: { [self] in
+        guard active, !dialog, stamp == revision, fixture.fault != .stale else { throw AgentError.stale }
+        switch action {
+        case .send(let text, let editor):
+          guard fixture.fault != .fieldChanged, telegramRows?[editor].value == text else { throw AgentError.stale }
+          recordControl(.pressButton)
+          telegramRows?[editor].value = ""
+          telegramRows?.append(TelegramElement(.message, "Your message", value: text))
+        case .searchButton(let count):
+          recordControl(.pressButton)
+          if let count, let counter = elements.firstIndex(where: { $0.kind == .resultCount }) {
+            var item = TelegramElement(.resultCount, count)
+            item.frame = elements[counter].frame
+            telegramRows?[counter] = item
+          } else {
+            telegramRows = elements.filter { ![.resultCount, .chatSearch].contains($0.kind) }
+          }
+        case .revealSearch(let inChat):
+          recordControl(.showFind)
+          telegramRows?[index] = TelegramElement(inChat ? .chatSearch : .search, "Search", value: "")
+        case .write(let text):
+          guard fixture.fault != .readOnly, fixture.fault != .fieldChanged else { throw AgentError.stale }
+          if elements[index].kind == .composer {
+            recordControl(.typeText)
+            enteredFieldText = text
+          } else {
+            recordControl(.typeSearch)
+            enteredSearchText = text
+          }
+          telegramRows?[index].value = text
+          if elements[index].kind == .search, let results = fixture.telegramResults {
+            telegramRows = (telegramRows ?? []).filter { $0.kind != .chat } + results
+          }
+        case .dismissMenu:
+          recordControl(.dismissMenu)
+          telegramRows = elements.filter { $0.kind != .menuItem }
+        case .showMenu:
+          recordControl(.expand)
+          if let menu = fixture.telegramMenu { telegramRows = elements + menu }
+        case .scroll:
+          recordControl(.scroll)
+        case .toggle(let on):
+          recordControl(.toggle)
+          telegramRows?[index].value = on ? "on" : "off"
+        case .press:
+          recordControl(elements[index].kind == .menuItem ? .invokeMenu : .pressButton)
+          if elements[index].kind == .menuItem {
+            telegramRows = elements.filter { $0.kind != .menuItem }
+          } else {
+            telegramRows?[index].enabled = false
+          }
+        case .openChat(let name):
+          recordControl(.select)
+          telegramRows = elements.filter { $0.kind != .title } + [TelegramElement(.title, name)]
+        }
+      }, check: { [self] in
+        guard active, stamp + 1 == revision else { throw AgentError.stale }
+        guard fixture.fault != .noEffect else { throw AgentError(.verificationFailed, "No change in Telegram.") }
+        return .verified
+      })
+    }
   }
 
   public func selection(in app: AgentApp, forEditing: Bool) throws -> EditableSelection {
@@ -481,7 +554,7 @@ import Foundation
   public func waitForChange() async throws {
     try Task.checkCancellation()
     // Discovery has its own bounded retries. A missing field is not a failed write.
-    if observingPage || observingWindow { return }
+    if observingPage || observingWindow || telegramRows != nil { return }
     if fixture.pageAccess != nil, case .navigate = actions.last {
       try await Task.sleep(for: .milliseconds(5))
       return

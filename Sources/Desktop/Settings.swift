@@ -899,7 +899,7 @@ struct SettingsView: View {
       }
       rowDivider
       toggleRow("Auto-approve agent commands",
-        detail: "Skip confirmation for clicks, typing and websites. Replacing selected text always needs review.",
+        detail: "Skip routine reviews for clicks, typing and websites. Selection edits, Telegram drafts and sending still need confirmation.",
         isOn: $settings.autoApproveAgentCommands)
         .disabled(!agentShortcutEnabled)
       rowDivider

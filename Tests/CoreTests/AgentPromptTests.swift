@@ -544,7 +544,7 @@ import Testing
   @Test func spokenHelpAndRecoveryDoNotPointToTheTerminal() async throws {
     let help = try await start("What can I click here?", fixture: "player")
     defer { help.stop() }
-    guard case .buttons(_, let examples) = try await help.next() else {
+    guard case .buttons(_, let examples, nil) = try await help.next() else {
       Issue.record("Expected numbered buttons in the result overlay")
       return
     }
@@ -580,5 +580,316 @@ import Testing
     #expect(!message.contains("--help"))
     #expect(details.contains { $0.contains("What can I say") })
     #expect(details.contains { $0.contains("Do the impossible.") })
+  }
+
+  @Test func spokenReviewAnswersAreExactBoundedAndWindowScoped() throws {
+    let source = AgentPromptSource(processID: getpid(), window: AXUIElementCreateApplication(getpid()))
+    let other = AgentPromptSource(processID: getpid(), window: AXUIElementCreateSystemWide())
+    let now = ContinuousClock.now
+    let choice = try #require(AgentSpokenReview(.choose(target: "Search", labels: ["A", "B"]), source: source, at: now))
+    let review = try #require(AgentSpokenReview(.telegramReview(target: "Design", preview: "Draft", purpose: .action), source: source, at: now))
+    let send = try #require(AgentSpokenReview(.telegramReview(target: "Design", preview: "Hello", purpose: .send), source: source, at: now))
+    #expect(try choice.answer("Choose number two.", beganIn: source, nowIn: source) == .select(1))
+    #expect(try choice.answer("Cancel.", beganIn: source, nowIn: source) == .select(nil))
+    #expect(try review.answer("Approve action.", beganIn: source, nowIn: source) == .approve(true))
+    #expect(try review.answer("Open Notes.", beganIn: source, nowIn: source) == nil)
+    #expect(try send.answer("Confirm send!", beganIn: source, nowIn: source) == .approve(true))
+    #expect(try send.answer("Never mind.", beganIn: source, nowIn: source) == .approve(false))
+    for phrase in ["yes", "Approve action", "Send it", "Don't confirm send.", "Confirm send and open Safari."] {
+      #expect(try send.answer(phrase, beganIn: source, nowIn: source) != .approve(true))
+    }
+    #expect(throws: (any Error).self) { try send.answer("Confirm send", beganIn: other, nowIn: source) }
+    #expect(throws: (any Error).self) { try send.answer("Confirm send", beganIn: source, nowIn: other) }
+    #expect(throws: (any Error).self) { try send.answer("Confirm send", beganIn: source, nowIn: source, at: now.advanced(by: .seconds(31))) }
+    #expect(AgentSpokenReview(.approval(target: "TextEdit", preview: "Edit"), source: source) == nil)
+    #expect(AgentSpokenReview(.telegramReview(target: "Zoe", preview: "Hi", purpose: .send), source: nil) == nil)
+  }
+
+  @Test func aSecondUtteranceCanResumeTheSameTelegramReviewOnlyOnce() async throws {
+    let source = AgentPromptSource(processID: getpid(), window: AXUIElementCreateApplication(getpid()))
+    let session = try await start("Draft a reply in Telegram saying see you Friday.", fixture: "telegram", autoApprove: true)
+    defer { session.stop() }
+    let event = try await session.next()
+    guard case .telegramReview(let target, let preview, .action) = event else {
+      Issue.record("The Telegram draft needs review even with automatic approval. \(event)")
+      return
+    }
+    #expect(target.contains("Design"))
+    #expect(preview.contains("see you Friday."))
+    let review = try #require(session.spokenReview(for: event, source: source))
+    let reading = Task { try await session.next() }
+    await Task.yield()
+    reading.cancel()
+    _ = try? await reading.value
+    #expect(try review.reply("Approve action.", beganIn: source, nowIn: source))
+    #expect(throws: (any Error).self) { try review.reply("Approve action.", beganIn: source, nowIn: source) }
+    guard case .finished("success", let message, _) = try await session.next() else {
+      Issue.record("The original review should resume"); return
+    }
+    #expect(message.contains("unsent"))
+  }
+
+  @Test func aSpokenGridUsesTopLeftCoordinatesAndOnlyExplicitCells() throws {
+    let frame = CGRect(x: -1200, y: -100, width: 900, height: 630)
+    let grid = try #require(AgentVoiceGrid(window: frame))
+    #expect(grid.cell(1) == CGRect(x: -1200, y: -100, width: 300, height: 210))
+    #expect(grid.cell(9) == CGRect(x: -600, y: 320, width: 300, height: 210))
+    #expect(grid.cell(0) == nil)
+    #expect(grid.cell(10) == nil)
+    let zoom = try #require(grid.zoomed(into: 5))
+    #expect(zoom.cell(3) == CGRect(x: -700, y: 110, width: 100, height: 70))
+    #expect(zoom.parent == grid)
+    #expect(AgentVoiceGrid(window: .zero) == nil)
+    #expect(AgentVoiceGrid.Command("Show grid in Telegram.") == .show)
+    #expect(AgentVoiceGrid.Command("Zoom into five.") == .zoom(5))
+    #expect(AgentVoiceGrid.Command("Go back one level.") == .out)
+    #expect(AgentVoiceGrid.Command("What's in cell two?") == .select(2, .identify))
+    #expect(AgentVoiceGrid.Command("Click cell seven.") == .select(7, .press))
+    #expect(AgentVoiceGrid.Command("Right click cell three.") == .select(3, .menu))
+    #expect(AgentVoiceGrid.Command("Hide the grid.") == .hide)
+    for phrase in ["Click number one.", "Show grid then click cell six.", "Tap cell ten", "Don't click cell two.", "Zoom 2 3"] {
+      #expect(AgentVoiceGrid.Command(phrase) == nil)
+    }
+  }
+
+  @Test func gridCellGoesThroughThePrivatePipeAndNeedsAnExactControl() async throws {
+    let path = try #require(ProcessInfo.processInfo.environment["KBDCMD_TEST_AGENT"])
+    let grid = try #require(AgentVoiceGrid(window: CGRect(x: 0, y: 0, width: 900, height: 600)))
+    for (speech, status) in [("Click cell five.", "success"), ("Click cell one.", "unsupported"),
+                             ("What's in cell five?", "success"), ("Right click cell five.", "success")] {
+      let session = try await AgentPromptSession(prompt: speech, executable: URL(fileURLWithPath: path),
+                                                fixture: "telegram", autoApprove: true, grid: grid)
+      defer { session.stop() }
+      var event = try await session.next()
+      if status == "success", !speech.contains("?") {
+        guard case .telegramReview(_, let preview, .action) = event else { Issue.record("Missing grid review for \(speech)"); continue }
+        #expect(preview.contains("Chat info"))
+        try session.answer(.approve(true))
+        event = try await session.next()
+      }
+      if speech.hasPrefix("Right click") {
+        guard case .buttons(_, let actions, _) = event else { Issue.record("Missing menu choices"); continue }
+        #expect(actions.contains("Reply"))
+        #expect(!actions.contains("Delete"))
+        continue
+      }
+      guard case .finished(let result, let message, _) = event else { Issue.record("Missing result"); continue }
+      #expect(result == status)
+      if status == "success" { #expect(message.contains("Chat info")) }
+    }
+    let missing = try await start("Click cell five.", fixture: "telegram")
+    defer { missing.stop() }
+    guard case .finished("unsupported", _, _) = try await missing.next() else {
+      Issue.record("A cell cannot run without a current grid.")
+      return
+    }
+  }
+
+  @Test func telegramSendNeedsAFreshSpokenConfirmationWithTheIntendedText() async throws {
+    let source = AgentPromptSource(processID: getpid(), window: AXUIElementCreateApplication(getpid()))
+    for (reply, status) in [("Approve action.", "denied"), ("Cancel.", "denied"), ("Confirm send.", "success")] {
+      let session = try await start("Send this draft.", fixture: "telegram-draft", autoApprove: true)
+      defer { session.stop() }
+      let event = try await session.next()
+      guard case .telegramReview(let target, let preview, .send) = event else {
+        Issue.record("Expected explicit send review, got \(event)")
+        return
+      }
+      #expect(target.contains("Zoe"))
+      #expect(preview.contains("How about Friday?"))
+      let review = try #require(session.spokenReview(for: event, source: source))
+      guard try review.reply(reply, beganIn: source, nowIn: source) else {
+        Issue.record("A mismatched approval should deny the pending send.")
+        continue
+      }
+      guard case .finished(let result, _, _) = try await session.next() else {
+        Issue.record("Should complete once after the confirmation")
+        continue
+      }
+      #expect(status == result)
+    }
+  }
+
+  @Test func onlyAnExplicitReviewedReadAloudRequestCarriesPlaybackInstructions() async throws {
+    let source = AgentPromptSource(processID: getpid(), window: AXUIElementCreateApplication(getpid()))
+    let show = try await start("Read the last two messages.", fixture: "telegram", autoApprove: true)
+    defer { show.stop() }
+    guard case .finished("success", _, let lines) = try await show.next() else {
+      Issue.record("Reading should be silent by default")
+      return
+    }
+    #expect(lines.count == 2)
+    let session = try await start("Read the last message aloud.", fixture: "telegram", autoApprove: true)
+    defer { session.stop() }
+    let event = try await session.next()
+    let review = try #require(session.spokenReview(for: event, source: source))
+    #expect(try review.reply("Approve action.", beganIn: source, nowIn: source))
+    guard case .readAloud(let title, let spoken) = try await session.next() else {
+      Issue.record("Expected explicit playback through the app’s private pipe")
+      return
+    }
+    #expect(title.contains("Design"))
+    #expect(spoken == ["Emil · Friday at five works."])
+  }
+
+  @Test func aSpokenChatListCanBeUsedWithoutRepeatingANameOrBadge() async throws {
+    let list = try await start("List unread chats.", fixture: "telegram", autoApprove: true)
+    defer { list.stop() }
+    guard case .buttons(_, let labels, .some) = try await list.next() else {
+      Issue.record("Chat results should be a numbered voice offer")
+      return
+    }
+    #expect(labels == ["Chat · Design · 2 unread", "Chat · Trip planning · 4 unread"])
+    let path = try #require(ProcessInfo.processInfo.environment["KBDCMD_TEST_AGENT"])
+    let session = try await AgentPromptSession(prompt: "Open number two.", executable: URL(fileURLWithPath: path),
+                                               fixture: "telegram", autoApprove: true, numberedButtons: labels)
+    defer { session.stop() }
+    guard case .finished("success", let result, _) = try await session.next() else {
+      Issue.record("Expected to open the offered chat after checking its title")
+      return
+    }
+    #expect(result.contains("Trip planning"))
+  }
+
+  @Test func aSpokenMessageCanFindANonVisibleContactAndResumeAfterChoosingTheirName() async throws {
+    let source = AgentPromptSource(processID: getpid(), window: AXUIElementCreateApplication(getpid()))
+    let session = try await start("Send a message to Alex on Telegram saying Friday works.", fixture: "telegram-contacts", autoApprove: true)
+    defer { session.stop() }
+    let search = try await session.next()
+    guard case .telegramReview(_, let query, .action) = search else {
+      Issue.record("Expected a query review, got \(search)")
+      return
+    }
+    #expect(query.contains("Alex"))
+    #expect(!query.contains("Friday"))
+    let first = try #require(session.spokenReview(for: search, source: source))
+    #expect(try first.reply("Approve action.", beganIn: source, nowIn: source))
+    let choice = try await session.next()
+    guard case .choose(let target, let names) = choice else {
+      Issue.record("Expected voice resolution, got \(choice)")
+      return
+    }
+    #expect(target.contains("chat"))
+    #expect(names == ["Alex Smith · @smith_example", "Alex Novak"])
+    #expect(throws: (any Error).self) { try first.reply("Approve action.", beganIn: source, nowIn: source) }
+    let second = try #require(session.spokenReview(for: choice, source: source))
+    #expect(try second.reply("Choose number two.", beganIn: source, nowIn: source))
+    let draft = try await session.next()
+    guard case .telegramReview(let recipient, let text, .action) = draft else {
+      Issue.record("Selecting a name does not authorize writing")
+      return
+    }
+    #expect(recipient.contains("Alex Novak"))
+    #expect(text.contains("Friday works."))
+    let final = try #require(session.spokenReview(for: draft, source: source))
+    #expect(try final.reply("Approve action.", beganIn: source, nowIn: source))
+    guard case .finished("success", let result, _) = try await session.next() else {
+      Issue.record("Expected the unsent draft")
+      return
+    }
+    #expect(result.contains("unsent"))
+  }
+
+  @Test func telegramNumbersStayAttachedToTheirListEntriesAcrossDisplaysAndMissingFrames() throws {
+    let grid = try #require(AgentVoiceGrid(window: CGRect(x: -1200, y: -80, width: 900, height: 630)))
+    let frames: [CGRect?] = [
+      CGRect(x: -1198, y: -30, width: 280, height: 60), nil,
+      CGRect(x: 800, y: 200, width: 150, height: 150),
+      CGRect(x: -1198, y: -27, width: 280, height: 60),
+      CGRect(x: -330, y: 0, width: 30, height: 30)
+    ]
+    let badges = grid.badges(for: frames)
+    #expect(badges.map(\.number) == [1, 5])
+    #expect(badges[0].center.y == 80)
+    #expect(badges[0].center.x < 35)
+    #expect(badges[1].center.x >= 870 && badges[1].center.x < 890)
+  }
+
+  @Test func gridCellHomophonesAreAcceptedOnlyAfterAnExactGridCommand() {
+    #expect(AgentVoiceGrid.Command("Right click cell to.") == .select(2, .menu))
+    #expect(AgentVoiceGrid.Command("Click cell free.") == .select(3, .press))
+    #expect(AgentVoiceGrid.Command("What is in cell for?") == .select(4, .identify))
+    #expect(AgentVoiceGrid.Command("Click cell too!") == .select(2, .press))
+    #expect(AgentVoiceGrid.Command("Click for.") == nil)
+    #expect(AgentVoiceGrid.Command("Zoom for a moment.") == nil)
+    #expect(AgentVoiceGrid.Command("Hide the numbers.") == .hide)
+    #expect(AgentVoiceGrid.Command("Do not press cell four.") == nil)
+  }
+
+  @Test func launchingTelegramByVoiceCanBeApprovedFromAnotherApp() async throws {
+    let source = AgentPromptSource(processID: getpid(), window: AXUIElementCreateApplication(getpid()))
+    for (spoken, status) in [("Approve action.", "success"), ("Cancel.", "denied"), ("Confirm send.", "denied")] {
+      let session = try await start("Open Telegram.", fixture: "notes,telegram")
+      defer { session.stop() }
+      let event = try await session.next()
+      guard case .telegramReview(let target, _, .launch) = event else {
+        Issue.record("Expected a voice-answerable launch review, got \(event)")
+        continue
+      }
+      #expect(target.contains("Telegram"))
+      let review = try #require(session.spokenReview(for: event, source: source))
+      #expect(try review.reply(spoken, beganIn: source, nowIn: source))
+      guard case .finished(let result, _, _) = try await session.next() else {
+        Issue.record("Expected the launch to finish")
+        continue
+      }
+      #expect(result == status)
+    }
+  }
+
+  @Test func telegramNumbersStayInTheirWindowButCanFollowAnExplicitSwitchToTelegram() {
+    let source = AgentPromptSource(processID: getpid(), window: AXUIElementCreateApplication(getpid()))
+    let anotherWindow = AgentPromptSource(processID: getpid(), window: AXUIElementCreateSystemWide())
+    let otherApp = AgentPromptSource(processID: 1, window: AXUIElementCreateSystemWide())
+    let unknown = AgentPromptSource(processID: getpid(), window: nil)
+    #expect(source.acceptsTelegramOffer(from: source))
+    #expect(source.acceptsTelegramOffer(from: otherApp))
+    #expect(!anotherWindow.acceptsTelegramOffer(from: source))
+    #expect(!unknown.acceptsTelegramOffer(from: otherApp))
+    #expect(!source.acceptsTelegramOffer(from: unknown))
+  }
+
+  @Test func aWindowlessDesktopCanApproveOnlyOpeningTelegramInTheSameForegroundApp() async throws {
+    let source = AgentPromptSource(processID: getpid(), window: nil)
+    let other = AgentPromptSource(processID: 1, window: nil)
+    let session = try await start("Open Telegram.", fixture: "notes,telegram")
+    defer { session.stop() }
+    let event = try await session.next()
+    let review = try #require(session.spokenReview(for: event, source: source))
+    #expect(throws: (any Error).self) { try review.reply("Approve action.", beganIn: source, nowIn: other) }
+    #expect(try review.reply("Approve action.", beganIn: source, nowIn: source))
+    guard case .finished("success", _, _) = try await session.next() else {
+      Issue.record("The desktop launch didn't finish.")
+      return
+    }
+    #expect(AgentSpokenReview(.telegramReview(target: "Zoe", preview: "Draft", purpose: .action), source: source) == nil)
+    #expect(AgentSpokenReview(.telegramReview(target: "Zoe", preview: "Send", purpose: .send), source: source) == nil)
+    #expect(AgentSpokenReview(.choose(target: "Telegram", labels: ["Zoe"]), source: source) == nil)
+  }
+
+  @Test func voiceScrollNeedsAGridAndAVisiblePanelAndCanBeDenied() async throws {
+    let path = try #require(ProcessInfo.processInfo.environment["KBDCMD_TEST_AGENT"])
+    let grid = try #require(AgentVoiceGrid(window: CGRect(x: 0, y: 0, width: 900, height: 600)))
+    for (speech, expected) in [("Scroll down in cell six.", "success"), ("Scroll up cell six.", "denied"),
+                               ("Scroll down in cell one.", "unsupported")] {
+      let session = try await AgentPromptSession(prompt: speech, executable: URL(fileURLWithPath: path),
+                                                fixture: "telegram", grid: grid)
+      defer { session.stop() }
+      var event = try await session.next()
+      if expected != "unsupported" {
+        guard case .telegramReview(let panel, let preview, .action) = event else {
+          Issue.record("Missing scroll review for \(speech)")
+          continue
+        }
+        #expect(panel.contains("Right panel"))
+        #expect(preview.contains("Scroll"))
+        try session.answer(.approve(expected == "success"))
+        event = try await session.next()
+      }
+      guard case .finished(let status, _, _) = event else { Issue.record("Expected a status"); continue }
+      #expect(status == expected)
+    }
+    #expect(AgentVoiceGrid.Command("Scroll down in cell zero.") == nil)
+    #expect(AgentVoiceGrid.Command("Scroll up in cell 2 and send.") == nil)
   }
 }

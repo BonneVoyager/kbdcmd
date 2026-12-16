@@ -181,8 +181,8 @@ public struct FnStateMachine {
       }
     case .processingAgent:
       if event == .agentDown && reviewingAgent {
-        // A new capture invalidates the waiting helper before taking the
-        // new recording. A busy helper without a pending choice stays busy.
+        // A waiting review can be answered or replaced. While an action is
+        // executing, a second shortcut must not interrupt its verification.
         guard modelAvailable else { return .consume(discardRecording() + [.showModelUnavailable]) }
         return handleIdle(.agentDown, at: now, modelAvailable: true)
       }

@@ -18,6 +18,7 @@ import Foundation
   func listMenus(in app: AgentApp, section: String?) throws -> [String]
   func currentFolderName() throws -> String
   func currentFolder(includeDownloadDates: Bool) throws -> Folder
+  func telegram(in app: AgentApp, for request: TelegramRequest) throws -> TelegramScreen
   func prepareReturn(to app: AgentApp) throws -> PreparedStep
   func prepare(_ change: Change) throws -> PreparedStep
   func waitForChange() async throws

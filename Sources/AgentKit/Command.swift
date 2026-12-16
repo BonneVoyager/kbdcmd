@@ -5,13 +5,14 @@ public enum Route: String, CaseIterable, Codable, Sendable {
   case inspectUI, locateControl, clickButton, showSidebar, hideSidebar
   case inspectPage, locatePageControl, clickPageControl, typeSearch
   case typeText, readText, toggle, select, scroll, listMenus, showSearch, invokeMenu, runSearch
-  case guide, listButtons, workspace, device, localAnswer, searchTranscripts, readSelection, editSelection, draftSelection
+  case guide, listButtons, telegram, workspace, device, localAnswer, searchTranscripts, readSelection, editSelection, draftSelection
   case openFolder, arrangeWindow, workflow, clarify, unsupported
 }
 
 public enum Command: Equatable, Sendable {
   case listApps
   case guide(VoiceGuide)
+  case telegram(AgentApp, TelegramRequest)
   case device(DeviceRequest)
   case localAnswer(LocalAnswer)
   case searchTranscripts(TranscriptQuery)
@@ -81,6 +82,8 @@ public enum Command: Equatable, Sendable {
 
   public var route: Route {
     switch self {
+    case .telegram(_, .controls): .listButtons
+    case .telegram: .telegram
     case .device: .device
     case .localAnswer: .localAnswer
     case .searchTranscripts: .searchTranscripts
@@ -122,6 +125,7 @@ public enum Command: Equatable, Sendable {
 
   var actionPreview: String {
     switch self {
+    case .telegram(_, let request): request.preview
     case .device(let request): request.preview
     case .localAnswer(let answer): answer.preview
     case .searchTranscripts(let query): query.preview
@@ -175,6 +179,8 @@ public enum Command: Equatable, Sendable {
 
   public var needsApproval: Bool {
     switch self {
+    case .telegram(_, .suggestions), .telegram(_, .controls), .telegram(_, .cell(.identify, _, _)), .telegram(_, .chats), .telegram(_, .current): false
+    case .telegram: true
     case .queryFolder(let query): query.highlight
     case .device(let request): request.changesOutput
     case .open(let app), .switchBack(let app): app.isThirdParty
@@ -197,6 +203,7 @@ public enum Command: Equatable, Sendable {
 
   var targetApp: AgentApp? {
     switch self {
+    case .telegram(let app, _): app
     case .guide(let help): help.app
     case .draftSelection(let app, _): app
     case .listApps, .workflow, .sideBySide, .device, .localAnswer, .searchTranscripts: nil
@@ -242,6 +249,13 @@ public struct AgentError: LocalizedError, Sendable {
 }
 
 public struct Outcome: Codable, Sendable {
+  /// Only the executor can request a special presentation. Never infer
+  /// actions from result text supplied by an app or a model.
+  public enum Presentation: Codable, Sendable {
+    case readAloud
+    case telegramChoices(frames: [CGRect?], chats: Bool)
+  }
+  public let presentation: Presentation?
   public let status: Status
   public let message: String
   public let route: Route?
@@ -252,7 +266,9 @@ public struct Outcome: Codable, Sendable {
   public let steps: [Outcome]?
 
   public init(_ status: Status, _ message: String, route: Route? = nil, calls: Int = 0,
-              partial: Bool = false, items: [String] = [], decisions: [UIAction] = [], steps: [Outcome]? = nil) {
+              partial: Bool = false, items: [String] = [], decisions: [UIAction] = [], steps: [Outcome]? = nil,
+              presentation: Presentation? = nil) {
+    self.presentation = presentation
     self.status = status
     self.message = message
     self.route = route

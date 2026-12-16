@@ -1,0 +1,15 @@
+{
+  "app": "Telegram",
+  "bundleIdentifier": "ru.keepcoder.Telegram",
+  "active": true,
+  "telegram": [
+    {"kind":"title","label":"Original chat"},
+    {"kind":"showSearch","label":"Global Search"},
+    {"kind":"composer","label":"Message…","value":""}
+  ],
+  "telegramResults": [
+    {"kind":"chat","label":"Alex Smith, @smith_example"},
+    {"kind":"chat","label":"Alex, lunch is at two, 9:41"},
+    {"kind":"chat","label":"Alex Novak"}
+  ]
+}

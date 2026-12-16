@@ -1,0 +1,30 @@
+{
+  "app": "Telegram",
+  "bundleIdentifier": "ru.keepcoder.Telegram",
+  "active": true,
+  "telegram": [
+    {"kind":"scrollRegion","label":"Right panel","frame":[[600,60],[300,540]]},
+    {"kind":"showSearch","label":"Global Search"},
+    {"kind":"chat","label":"Saved Messages"},
+    {"kind":"chat","label":"Design","unread":2},
+    {"kind":"chat","label":"Zoe"},
+    {"kind":"chat","label":"Trip planning","unread":4},
+    {"kind":"title","label":"Design"},
+    {"kind":"button","label":"Chat info","frame":[[430,275],[44,45]]},
+    {"kind":"button","label":"Settings"},
+    {"kind":"button","label":"Delete chat"},
+    {"kind":"showChatSearch","label":"Find"},
+    {"kind":"message","label":"Zoe","value":"How about Friday?"},
+    {"kind":"message","label":"Emil","value":"Friday at five works."},
+    {"kind":"composer","label":"Message…","value":""}
+  ],
+  "telegramMenu": [
+    {"kind":"menuItem","label":"Pin"},
+    {"kind":"menuItem","label":"Archive"},
+    {"kind":"menuItem","label":"Mark As Unread"},
+    {"kind":"menuItem","label":"Mute"},
+    {"kind":"menuItem","label":"Reply"},
+    {"kind":"menuItem","label":"Copy"},
+    {"kind":"menuItem","label":"Delete"}
+  ]
+}

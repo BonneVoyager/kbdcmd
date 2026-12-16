@@ -711,6 +711,7 @@ import AgentKit
 
   @Test func everyBuiltInGuideExampleHasAnActualPlanAndLabelsItsTopic() async throws {
     let source = try simulated(#"{"app":"TextEdit","active":true}"#)
+    let telegram = try simulated(#"{"app":"Telegram","bundleIdentifier":"ru.keepcoder.Telegram"}"#)
     var total = 0
     for topic in VoiceGuide.Topic.allCases {
       let request = try await Planner.plan("Show \(topic.rawValue) commands", dictated: true)
@@ -718,7 +719,7 @@ import AgentKit
       #expect(request.command == .guide(.topic(topic)))
       #expect(response.items == topic.examples && response.items.count >= 4)
       for example in response.items {
-        let plan = try await Planner.plan(example, dictated: true, foreground: .textEdit)
+        let plan = try await Planner.plan(example, dictated: true, foreground: .textEdit, additionalApps: telegram.apps)
         #expect(plan.command.route != .guide, "\(example)")
         total += 1
       }

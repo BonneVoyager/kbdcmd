@@ -24,12 +24,13 @@ agent-smoke: agent
 	.build/debug/kbdcmd-agent --scenarios AgentDevelopment/scenarios/daily.json --planner rules
 	.build/debug/kbdcmd-agent --scenarios AgentDevelopment/scenarios/shortcuts.json --planner rules
 	.build/debug/kbdcmd-agent --scenarios AgentDevelopment/scenarios/conversation.json --planner rules
+	.build/debug/kbdcmd-agent --scenarios AgentDevelopment/scenarios/telegram.json --planner rules
 
 agent-voice-eval: agent
 	KBDCMD_TEST_AGENT="$(CURDIR)/.build/debug/kbdcmd-agent" KBDCMD_VOICE_EVAL=1 swift run kbdcmd-tests --filter AgentVoiceReplayTests
 
 agent-smoke-apple: agent
-	@set -e; for suite in tasks universal planning language variations outcomes; do \
+	@set -e; for suite in tasks universal planning language variations outcomes telegram; do \
 		echo "Apple planner · $$suite"; \
 		.build/debug/kbdcmd-agent --planner apple --scenarios "AgentDevelopment/scenarios/$$suite.json"; \
 	done

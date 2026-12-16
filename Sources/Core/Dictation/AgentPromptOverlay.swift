@@ -22,7 +22,14 @@ struct AgentPromptOverlay: View {
           Button("Cancel", action: cancel)
         }
         Text(verbatim: prompt).foregroundStyle(.secondary).lineLimit(2)
-      case .response(.buttons(let title, let labels)):
+      case .response(.readAloud(let title, let lines)):
+        HStack {
+          Label(title, systemImage: "speaker.wave.2").fontWeight(.semibold).lineLimit(1)
+          Spacer()
+          Button("Stop", action: cancel)
+        }
+        boundedContent { Text(verbatim: lines.joined(separator: "\n")) }
+      case .response(.buttons(let title, let labels, _)):
         HStack {
           Text(verbatim: title).fontWeight(.semibold).lineLimit(1)
           Spacer()
@@ -47,19 +54,34 @@ struct AgentPromptOverlay: View {
           Text(verbatim: TerminalText.escapeControls(target)).fontWeight(.medium)
           Text(verbatim: TerminalText.escapeControls(preview, preservingLayout: true))
         }
-        HStack {
-          retryHint
-          Spacer()
-          Button("Cancel") { answer?(.approve(false)) }
-          Button("Approve") { answer?(.approve(true)) }.buttonStyle(.borderedProminent)
+        reviewActions
+      case .response(.telegramReview(let target, let preview, let purpose)):
+        let title = switch purpose {
+        case .launch: "Open Telegram?"
+        case .action: "Review Telegram action"
+        case .send: "Send Telegram message?"
         }
+        Label(title, systemImage: purpose == .send ? "paperplane" : "hand.raised")
+          .fontWeight(.semibold)
+        // Keep the destination outside the scrolling message, even for
+        // a long draft or a retake with a different recognition result.
+        Text(verbatim: TerminalText.escapeControls(target)).fontWeight(.medium)
+          .fixedSize(horizontal: false, vertical: true)
+        boundedContent(maxHeight: 136) {
+          Text(verbatim: TerminalText.escapeControls(preview, preservingLayout: true))
+        }
+        reviewActions
       case .response(.choose(let target, let labels)):
-        Text("Which search box should I use?").fontWeight(.semibold)
+        Text(target.hasPrefix("Telegram · ") ? "Which chat should I open?" : "Which search box should I use?")
+          .fontWeight(.semibold)
         boundedContent {
           Text(verbatim: TerminalText.escapeControls(target)).foregroundStyle(.secondary)
           ForEach(labels.indices, id: \.self) { index in
             Button { answer?(.select(index)) } label: {
-              Text(verbatim: TerminalText.escapeControls(labels[index])).frame(maxWidth: .infinity)
+              HStack(spacing: 8) {
+                Text(verbatim: "\(index + 1)").foregroundStyle(.secondary).monospacedDigit()
+                Text(verbatim: TerminalText.escapeControls(labels[index])).frame(maxWidth: .infinity, alignment: .leading)
+              }
             }
           }
         }
@@ -91,14 +113,33 @@ struct AgentPromptOverlay: View {
     .background(Color(nsColor: .windowBackgroundColor))
   }
 
+  private var isSending: Bool {
+    if case .response(.telegramReview(_, _, .send)) = state { return true }
+    return false
+  }
+
+  private var reviewActions: some View {
+    HStack {
+      retryHint
+      Spacer()
+      Button("Cancel") { answer?(.approve(false)) }
+      Button(isSending ? "Send" : "Approve") { answer?(.approve(true)) }.buttonStyle(.borderedProminent)
+    }
+  }
+
   private var retryHint: some View {
-    Text("Hold ⌃⇧Space to say it again")
+    let hint = switch state {
+    case .response(.telegramReview): isSending ? "Say “Confirm send”" : "Say “Approve action”"
+    case .response(.choose): "Say “Choose one”"
+    default: "Say it again"
+    }
+    return Text(verbatim: "⌃⇧Space · " + hint)
       .font(.callout)
       .foregroundStyle(.secondary)
       .fixedSize(horizontal: false, vertical: true)
   }
 
-  private func boundedContent<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+  private func boundedContent<Content: View>(maxHeight: CGFloat = 180, @ViewBuilder _ content: () -> Content) -> some View {
     let rows = VStack(alignment: .leading, spacing: 6, content: content)
       .frame(maxWidth: .infinity, alignment: .leading)
       .fixedSize(horizontal: false, vertical: true)
@@ -106,6 +147,6 @@ struct AgentPromptOverlay: View {
       rows
       ScrollView { rows }
     }
-    .frame(maxHeight: 180)
+    .frame(maxHeight: maxHeight)
   }
 }

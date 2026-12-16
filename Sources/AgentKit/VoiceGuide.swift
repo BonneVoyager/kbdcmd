@@ -59,6 +59,7 @@ public enum VoiceGuide: Equatable, Sendable {
 
   static func exampleTopic(_ speech: String) -> Topic? {
     let text = speech.trimmingCharacters(in: CharacterSet(charactersIn: ".?! "))
+    if text.matches(#"what can (?:i|you) do (?:in|with|on) telegram"#) { return .telegram }
     if text.matches(#"how (?:do|can) i (?:search|find something)(?: in (?:this app|here))?"#) { return .search }
     let name = text.fields(#"(?:show|list)(?: me)?(?: the)? ([a-z ]+?) commands"#)?.first
       ?? text.fields(#"(?:help(?: me)? with|(?:what|which) (?:voice )?commands (?:work|can i use) (?:in|with|for)|(?:can i see|show me|give me) examples (?:of what to say )?(?:in|for|with)) ([a-z ]+)"#)?.first
@@ -117,6 +118,10 @@ public enum VoiceGuide: Equatable, Sendable {
         || text.matches(#"(?:show me )?(?:what|which) (?:voice )?commands (?:are available|can i (?:use|say))"#) {
       return help(.examples)
     }
+    if foreground?.isTelegram == true,
+       text.matches(#"what can (?:i|you) (?:do|say) in this (?:chat|conversation)"#) {
+      return help(.topic(.telegram))
+    }
     if let topic = exampleTopic(text) {
       return help(.topic(topic))
     }
@@ -156,6 +161,7 @@ public enum VoiceGuide: Equatable, Sendable {
     return help(.window(app, buttonsOnly: parts.first?.lowercased() == "click"), current: implicit)
   }
 
+  static let ordinals = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth", "eleventh", "twelfth"]
   static let smallNumbers = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"]
 
   static func count(_ word: String, maximum: Int) -> Int? {
@@ -167,9 +173,11 @@ public enum VoiceGuide: Equatable, Sendable {
   static func chooseButton(_ request: String, offered: [String], foreground: AgentApp?) throws -> Plan? {
     let text = request.trimmingCharacters(in: CharacterSet(charactersIn: ".?! "))
     let numbers = Self.smallNumbers
-    let ordinals = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth", "eleventh", "twelfth"]
     let index: Int?
-    if let number = text.fields(#"(?:(?:click|press|tap) (?:on )?(?:(?:button )?number |button )?|number )(\w+)"#)?.first,
+    if foreground?.isTelegram == true,
+       let number = text.fields(#"(?:open|select)(?: chat)? number (\w+)"#)?.first {
+      index = count(number, maximum: numbers.count).map { $0 - 1 }
+    } else if let number = text.fields(#"(?:(?:click|press|tap|choose) (?:on )?(?:(?:button )?number |button )?|number )(\w+)"#)?.first,
        number.first?.isNumber == true || numbers.contains(number.lowercased()) || text.mentions("number") {
       index = count(number, maximum: numbers.count).map { $0 - 1 }
     } else if let ordinal = text.fields(#"(?:click|press|tap) (?:the )?(\w+) (?:one|button)"#)?.first,
@@ -178,6 +186,9 @@ public enum VoiceGuide: Equatable, Sendable {
     } else if text.matches(#"(?:click|press|tap) (?:the )?\w+ (?:item|button|one) (?:you saw|from|in the list).+"#) {
       throw AgentError(.ambiguousTarget, "Say “Show numbers” to choose a button in the current window.")
     } else { return nil }
+    if let foreground, foreground.isTelegram, let index, offered.indices.contains(index), offered.count <= numbers.count {
+      return Plan(command: .telegram(foreground, .choose(offered[index], fromOffer: true)), isInferred: false, foreground: foreground)
+    }
     guard let foreground, let index, offered.indices.contains(index), offered.count <= numbers.count,
           safeLabel(offered[index]), offered.filter({ ButtonTarget.matches($0, offered[index]) }).count == 1 else {
       throw AgentError(.ambiguousTarget, "Say “Show numbers” in the same window, then choose a number from the list.")

@@ -18,12 +18,14 @@ extension Planner {
   // Strip politeness only where it cannot change the contents of a search,
   // document or note. Preserve quoted phrases and refuse a second, unsupported
   // instruction before an unquoted value can absorb it as data.
-  static func spokenRequest(_ speech: String) throws -> String {
+  static func spokenRequest(_ speech: String, inTelegram: Bool = false) throws -> String {
     let text = speech.replacingOccurrences(
       of: #"(?i)\A(?:(?:hey|okay|ok),? )?(?:(?:can|could|would|will) you,? |i(?:['’]d like| want) (?:you )?to )?(?:please,? )?"#,
       with: "", options: .regularExpression)
       .replacingOccurrences(of: #"(?i)\Aopen up "#, with: "Open ", options: .regularExpression)
-    let grammar = text.replacingOccurrences(of: #""[^"]*"|“[^”]*”"#, with: "…", options: .regularExpression)
+    let grammar = text.replacingOccurrences(of: #"(?i)\Atelegram, (?=send (?:this|the|my|the current) draft[.?!]?\z)"#,
+                                             with: "Telegram ", options: .regularExpression)
+      .replacingOccurrences(of: #""[^"]*"|“[^”]*”"#, with: "…", options: .regularExpression)
     let cancel = #"(?:cancel(?: that| it| the command)?|never ?mind|forget (?:it|that)|stop)"#
     if grammar.matches(#"(?:.*(?:[.,;!?] | and | actually,? ))?(?:(?:actually|wait),? )?\#(cancel)[.!?]?"#) {
       throw AgentError(.cancelled, "Cancelled. Nothing ran.")
@@ -62,7 +64,10 @@ extension Planner {
     // An indirect reference is not a literal query or replacement. Reading
     // selections is reserved for an explicit, reviewed selection edit.
     let reference = #"(?:the contents of )?(?:this|the|my|our) (?:last |previous )?(?:clipboard|selection|selected text|conversation|message)"#
-    if grammar.matches(#".*\b(?:for|with|google|find|look up) \#(reference)[.?!]?"#), !VoiceGuide.isSelectionQuestion(text) {
+    // A request for a row’s menu targets its geometry, never its text.
+    let messageMenu = (inTelegram || grammar.mentions("telegram"))
+      && grammar.matches(#"(?:(?:in )?telegram,? )?(?:show|open)(?: me)?(?: the)? (?:actions|options|(?:context )?menu) for (?:the )?last message(?: in telegram)?[.?!]?"#)
+    if !messageMenu, grammar.matches(#".*\b(?:for|with|google|find|look up) \#(reference)[.?!]?"#), !VoiceGuide.isSelectionQuestion(text) {
       throw AgentError(.unsupported, "Say the exact words to use. I can’t substitute text from another source.")
     }
     // A comma-separated “buy coffee” is a literal list entry. Keep

@@ -1,0 +1,10 @@
+{
+  "app": "Telegram",
+  "bundleIdentifier": "ru.keepcoder.Telegram",
+  "active": true,
+  "telegram": [
+    {"kind":"title","label":"Zoe"},
+    {"kind":"composer","label":"Message…","value":"How about Friday?"},
+    {"kind":"send","label":"Send"}
+  ]
+}

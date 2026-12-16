@@ -49,6 +49,9 @@ import Foundation
   public func requireAccessibility() throws { try fixtures.forEach { try $0.requireAccessibility() } }
   public func runningApps() throws -> [AgentApp] { try fixtures.flatMap { try $0.runningApps() } }
   public func activity(of app: AgentApp) throws -> AppActivity { try fixture(app).activity(of: app) }
+  public func telegram(in app: AgentApp, for request: TelegramRequest) throws -> TelegramScreen {
+    try fixture(app).telegram(in: app, for: request)
+  }
   public func selection(in app: AgentApp, forEditing: Bool) throws -> EditableSelection {
     try fixture(app).selection(in: app, forEditing: forEditing)
   }

@@ -55,7 +55,13 @@ public enum Planner {
           input.rangeOfCharacter(from: .controlCharacters) == nil
     else { throw AgentError(.invalidInput, "Enter one request on a single line, up to 2,048 bytes.") }
 
-    let request = dictated ? try spokenRequest(input) : input
+    let request = dictated ? try spokenRequest(input, inTelegram: foreground?.isTelegram == true) : input
+    if dictated, let plan = try VoiceGuide.chooseButton(request, offered: numberedButtons, foreground: foreground) {
+      return plan
+    }
+    if let plan = try TelegramRequest.plan(request, foreground: dictated ? foreground : nil, apps: additionalApps) {
+      return plan
+    }
     if let parts = request.fields(#"(?:(?:open|create|make|start) (?:a )?)?new tab(?: in (brave(?: browser)?|safari))?[.?!]?"#) {
       let browser = try parts.first.map { try AgentApp.resolve($0, additionalApps: additionalApps) } ?? (dictated ? foreground : nil)
       guard let browser, browser == .safari || browser.isBrave else {
@@ -68,9 +74,6 @@ public enum Planner {
     }
     if let answer = try LocalAnswer.parse(request) {
       return Plan(command: .localAnswer(answer), isInferred: false)
-    }
-    if dictated, let plan = try VoiceGuide.chooseButton(request, offered: numberedButtons, foreground: foreground) {
-      return plan
     }
     if dictated, request.matches(#"(?:(?:switch|go|take me) (?:back )?to (?:the |my )?(?:last|previous) (?:app|application)|switch back)[.?!]?"#) {
       guard let foreground, let previousApplication, previousApplication != foreground else {
@@ -337,6 +340,7 @@ extension Command {
         guard ![.editSelection, .readSelection, .draftSelection].contains(step.route) else {
           throw AgentError(.unsupported, "Use the selection as a separate task.")
         }
+        if case .telegram = step { throw AgentError(.unsupported, "Use Telegram as a separate task.") }
         guard step.route != .device else {
           throw AgentError(.unsupported, "Ask about this Mac or change the volume as a separate task.")
         }
@@ -351,10 +355,18 @@ extension Command {
           try step.validate()
         }
       }
+    // A generic model plan, saved routine or workflow must use the same
+    // Telegram review boundary as a spoken command.
+    case .native(let app, _) where app.isTelegram,
+         .clickButton(let app, _, _) where app.isTelegram,
+         .editSelection(let app, _) where app.isTelegram:
+      throw AgentError(.unsupported, "Use “Show numbers”, “Search Telegram for” or “Draft a reply saying” in Telegram.")
     case .editSelection(let app, _), .readSelection(let app, _), .draftSelection(let app, _):
       try NativeGoal.validateScope(app)
       guard app != .finder else { throw EditableSelection.unavailable }
       if case .editSelection(_, .replace(let value)) = self { try EditableSelection.validate(value) }
+    case .telegram(let app, _):
+      guard app.isTelegram else { throw AgentError.stale }
     case .sideBySide(let left, let right):
       guard left.identifier != right.identifier else {
         throw AgentError(.ambiguousTarget, "Choose two different apps to place side by side.")

@@ -67,6 +67,17 @@ struct Options: ParsableCommand {
       Use --fixture maple or --fixture harbor to try these. For live use,
       substitute an installed app and its exact control labels.
 
+      Telegram for macOS (try --fixture telegram)
+        Show Telegram commands
+        Show my unread chats on Telegram
+        Open the Design chat in Telegram
+        Search Telegram for Alex
+        Read the last two messages in Telegram
+        Show numbers in Telegram
+      For numbered follow-ups, the zoom grid and spoken reviews, use
+      Control Shift Space in Kbdcmd. Telegram draft changes, menu actions
+      and sending always need review, even with --auto-approve.
+
       With Apple Intelligence you can also describe an outcome
         In Harbor Desk, make long lines wrap
         Use a more compact layout in Harbor Desk
@@ -115,7 +126,7 @@ struct Options: ParsableCommand {
   @Flag(help: "Preview the ordered goals without inspecting or controlling apps.")
   var dryRun = false
 
-  @Flag(help: "Skip confirmation prompts for this request, including writes, clicks and navigation. Target checks still apply.")
+  @Flag(help: "Skip routine reviews. Selected text edits, Telegram drafts and other protected actions still need confirmation.")
   var autoApprove = false
 
   @Flag(help: "Report on-device model and Accessibility availability without requesting permission.")

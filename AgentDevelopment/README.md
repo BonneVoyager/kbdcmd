@@ -25,7 +25,9 @@ For TextEdit, select the TextEdit fixture. The simulation checks that the origin
 3. Hold **Control + Shift + Space** until the overlay shows **Agent**, say “Open Calculator” and release. Opening a built-in app can run immediately. Try “Open TextEdit and write Hello world” to review the exact text before approving a new unsaved document.
 4. To stop, use your cancel shortcut (Escape by default) or click **Cancel** while the agent is working. Completed steps stay in effect.
 
-**Auto-approve agent commands** is off by default. The switch persists across launches and skips prompts for actions including typing, clicks, transcript lookup and website navigation. A misheard command can take effect immediately. Replacing a selection always requires a separate review. If multiple search boxes match, automatic approval stops and asks you to name one in your next command. With automatic approval off, you can choose a field and review the text before inserting it.
+**Auto-approve agent commands** is off by default. The switch persists across launches and skips prompts for actions including typing, clicks, transcript lookup and website navigation. A misheard command can take effect immediately. Replacing a selection, changing a Telegram draft and sending always require a separate review. If multiple search boxes match, automatic approval stops and asks you to name one in your next command. With automatic approval off, you can choose a field and review the text before inserting it.
+
+For [Telegram on macOS](Telegram.md), start with **“Show Telegram commands”**. In the app, try **“Show numbers”**, **“Show the grid”** or **“Show my unread chats”**. Hold the shortcut again to answer a Telegram review or a numbered choice. The app and helper use version 2 of the private voice protocol, so rebuild both together.
 
 ### Try speaking in context
 
@@ -46,11 +48,11 @@ Hold **Control + Shift + Space** for each turn. Speak normally, without saying q
 | “Make the selected text uppercase” or “Proofread the selection” | Show the original and proposed text for review. The field, selection and text must still match. Proofreading and shortening require on-device Apple Intelligence. Case changes, joining lines and dictated replacements run locally without a model. |
 | “Search the web for hiking trails” | Send that query to Brave Search in Safari. Name Google or DuckDuckGo to choose a different engine, or add “in Brave” to use Brave Browser. Filling a page search box in Brave leaves it unsubmitted. Sites can still receive queries while you type. |
 
-For an unnamed target, keep the same app and window in front from shortcut press through approval. A new utterance starts a new task. Except for numbered buttons, references such as “it” refer to a target within the same request. Protected text, unsupported controls and ambiguous targets can stop a task. If you see a partial result, check the app before repeating the request.
+For an unnamed target, keep the same app and window in front from shortcut press through approval. An unrelated utterance starts a new task. Except for numbered buttons and a pending review or choice, references such as “it” refer to a target within the same request. Protected text, unsupported controls and ambiguous targets can stop a task. If you see a partial result, check the app before repeating the request.
 
 ### A daily voice trial
 
-Try one request at a time. Use **“Preview”** before a request to check the plan. While waiting for an approval or a choice, hold **Control + Shift + Space** again to discard the pending request and speak a replacement. Steps that already ran stay in effect.
+Try one request at a time. Use **“Preview”** before a request to check the plan. While waiting for an approval or a choice, hold **Control + Shift + Space** again to answer a supported prompt or speak a replacement. For Telegram, say **“Approve action”**, **“Confirm send”** or **“Cancel”** as shown in the overlay. Steps that already ran stay in effect.
 
 | Situation | Try saying | What to check |
 | --- | --- | --- |
@@ -72,15 +74,15 @@ Say **“List my routines”**, **“Preview run writing setup”** or **“Run 
 
 ### Test voice input
 
-The command uses the selected dictation microphone, speech model and word replacements. Kbdcmd handles its own navigation and countdown directly. It passes other requests over a private pipe to `~/bin/kbdcmd-agent`, keeping the prompt out of the clipboard and process arguments. Voice commands use the default planner. The usual dictation shortcut keeps its own hold or toggle behaviour. Finish hands-free dictation before starting a command.
+The command uses the selected dictation microphone, speech model and word replacements. Spoken approvals use the original recognition result before replacements or routines. Kbdcmd handles its own navigation, the Telegram grid and countdown directly. It passes other requests over a private pipe to `~/bin/kbdcmd-agent`, keeping the prompt out of the clipboard and process arguments. Voice commands use the default planner. The usual dictation shortcut keeps its own hold or toggle behaviour. Finish hands-free dictation before starting a command.
 
 If a command needs Accessibility access, check **System Settings → Privacy & Security → Accessibility** for Kbdcmd and the signed helper. A grant for Terminal alone may not cover an app-launched command.
 
 Run `make agent-dictation-test` to exercise shortcut handling, prompt delivery, approvals and cancellation with simulated targets. This test does not need a microphone or Accessibility access.
 
-`make agent-smoke` includes [voice](scenarios/voice.json), [alternate wording](scenarios/voice-variations.json), [daily tasks](scenarios/daily.json), [shortcuts](scenarios/shortcuts.json) and [conversation](scenarios/conversation.json) scenarios. The first fixture represents the front app. These checks use text, verify the simulated result and run offline.
+`make agent-smoke` includes [voice](scenarios/voice.json), [alternate wording](scenarios/voice-variations.json), [daily tasks](scenarios/daily.json), [shortcuts](scenarios/shortcuts.json), [conversation](scenarios/conversation.json) and [Telegram](scenarios/telegram.json) scenarios. The first fixture represents the front app. These checks use text, verify the simulated result and run offline.
 
-For a separate speech recognition evaluation, run `make agent-voice-eval` with Parakeet TDT v3 installed. The optional `KBDCMD_VOICE_MODEL` variable accepts `ultra`, `clean` or `verbatim` for the other local recognizers. Use `KBDCMD_VOICE_SUITE=conversation make agent-voice-eval` for conversational requests. The other additional sets are `daily` and `shortcuts`. Four macOS voices synthesize speech to temporary files. The test runs the dictation recognizer and shortcut routing, then submits recognized text to the rules planner in simulated apps. It reports exact task matches and separately checks that refusal cases caused no app changes. Read the [voice research and results](../doc/voice-agent-research.md) for limitations.
+For a separate speech recognition evaluation, run `make agent-voice-eval` with Parakeet TDT v3 installed. The optional `KBDCMD_VOICE_MODEL` variable accepts `ultra`, `clean` or `verbatim` for the other local recognizers. Use `KBDCMD_VOICE_SUITE=conversation make agent-voice-eval` for conversational requests. The other additional sets are `daily`, `shortcuts` and `telegram`. Four macOS voices synthesize speech to temporary files. The test runs the dictation recognizer and shortcut routing, then submits recognized text to the rules planner in simulated apps. It reports exact task matches and separately checks that refusal cases caused no app changes. Read the [voice research and results](../doc/voice-agent-research.md) for limitations.
 
 ## Plan a task across apps
 
@@ -153,11 +155,13 @@ In live use, give the installed app name and start with `Open` if it is closed. 
 | Read a named field, change a native control, expand a section, scroll or reveal search | Review the field or control and type `yes` |
 | Write a new TextEdit document or a local note | Review the destination and exact text |
 | Move windows, open a standard Finder folder or search saved transcripts | Review the target and action |
+| Edit a Telegram draft, choose a context action, change a switch or read aloud | Check the target and say “Approve action” even with auto-approval enabled |
+| Send an existing Telegram draft | In the open chat say “Send this draft” and review the recipient and text. Say “Confirm send” separately. |
 | Replace a selection in a native text field by voice | Review the original and replacement, even with auto-approval enabled |
 
 These defaults apply to both planners. For example, `--planner apple "Open Calculator and TextEdit"` runs without asking you to approve the model's interpretation. If an inferred plan includes a protected action, you review the plan first and the exact operation once the target is known.
 
-In Terminal, add `--auto-approve` to a trusted request to skip all of its confirmation prompts. This includes any resolved text from a prior goal. The flag expires when the command ends. The [voice setting](#speak-a-command) applies only to commands spoken through Kbdcmd. Both modes keep Accessibility requirements, action restrictions and target verification in place. `--trace` prints `auto_approved` at each skipped prompt. Without the flag, a live CLI workflow that needs approval requires an interactive terminal before the first goal can run.
+In Terminal, add `--auto-approve` to a trusted request to skip routine confirmation prompts, including resolved text from a prior goal. Protected reviews still apply. The flag expires when the command ends. The [voice setting](#speak-a-command) applies only to commands spoken through Kbdcmd. Both modes keep Accessibility requirements, action restrictions and target verification in place. `--trace` prints `auto_approved` at each skipped prompt. Without the flag, a live CLI workflow that needs approval requires an interactive terminal before the first goal can run.
 
 ```sh
 "$agent" --dry-run 'Open Brave Search then type "kbdcmd" into the search box'

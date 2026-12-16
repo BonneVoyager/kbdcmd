@@ -1,3 +1,4 @@
+import ApplicationServices
 import Foundation
 import Testing
 
@@ -76,6 +77,7 @@ import Testing
     case "conversation": "conversation"
     case "shortcuts": "shortcuts"
     case "daily": "daily"
+    case "telegram": "telegram"
     default: env["KBDCMD_VOICE_DAILY"] == "1" ? "daily" : nil
     }
     let suites = [(shared ?? "voice", "180", ["Samantha", "Daniel"]),
@@ -108,6 +110,39 @@ import Testing
       let file = dev.appendingPathComponent("scenarios/" + name + ".json")
       let original = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [[String: Any]])
       for voice in voices {
+        if shared == "telegram" {
+          let gridPhrases = ["Show grid.", "Zoom five.", "Zoom out.", "Click cell three.",
+                             "Right click cell two.", "What is in cell four?", "Hide grid.",
+                             "Show the grid.", "Identify cell four.", "Hide the grid."]
+          for speech in gridPhrases {
+            let heard = try await hear(speech, voice: voice, rate: rate)
+            let expected = try #require(AgentVoiceGrid.Command(speech))
+            supported += 1
+            if AgentVoiceGrid.Command(heard) == expected { correct += 1 }
+            else { print("\(voice) · grid · \(speech) · \(heard)") }
+          }
+          let source = AgentPromptSource(processID: getpid(), window: AXUIElementCreateApplication(getpid()))
+          let choice = try #require(AgentSpokenReview(.choose(target: "Telegram", labels: ["Alex", "Sam"]), source: source))
+          let heardChoice = try await hear("Choose number two.", voice: voice, rate: rate)
+          supported += 1
+          if try choice.answer(heardChoice, beganIn: source, nowIn: source) == .select(1) { correct += 1 }
+          else { print("\(voice) · chat choice · \(heardChoice)") }
+          for (speech, sending, expected) in [("Approve action.", false, true), ("Confirm send.", true, true),
+                                             ("Cancel.", true, false), ("Do not confirm send.", true, false),
+                                             ("Approve action.", true, false), ("Confirm send.", false, false)] {
+            let heard = try await hear(speech, voice: voice, rate: rate)
+            let review = try #require(AgentSpokenReview(.telegramReview(target: "Test", preview: "Example", purpose: sending ? .send : .action), source: source))
+            let answer = try review.answer(heard, beganIn: source, nowIn: source)
+            if expected {
+              supported += 1
+              if answer == .approve(true) { correct += 1 }
+              else { print("\(voice) · confirmation · \(speech) · \(heard)") }
+            } else {
+              #expect(answer != .approve(true), "\(voice) · \(speech) · \(heard)")
+              stops += 1
+            }
+          }
+        }
         for speech in workspace {
           let expected = try #require(AgentWorkspaceAction(speech), "\(speech)")
           let heard = try await hear(speech, voice: voice, rate: rate)

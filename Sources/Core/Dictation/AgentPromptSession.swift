@@ -11,6 +11,13 @@ package struct AgentPromptSource: Equatable {
     window != nil && self == other
   }
 
+  // A named Telegram command can intentionally switch apps. When it
+  // starts inside Telegram, a different window must not inherit the list.
+  func acceptsTelegramOffer(from source: Self?) -> Bool {
+    guard window != nil else { return false }
+    return source?.processID != processID || isSameWindow(as: source)
+  }
+
   package static func capture() -> Self? {
     guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier else { return nil }
     let app = AXUIElementCreateApplication(pid)
@@ -50,14 +57,18 @@ struct AgentButtonOffer {
 /// One local helper per utterance. Only fixed options go in the process list.
 /// The app and helper exchange bounded, newline-delimited JSON over private pipes.
 @MainActor public final class AgentPromptSession {
+  public enum TelegramReview: String, Codable, Sendable { case launch, action, send }
+
   public enum Event: Codable, Equatable, Sendable {
-    case buttons(title: String, labels: [String])
+    case buttons(title: String, labels: [String], telegramFrames: [CGRect?]? = nil)
+    case readAloud(title: String, lines: [String])
     case approval(target: String, preview: String)
+    case telegramReview(target: String, preview: String, purpose: TelegramReview)
     case choose(target: String, labels: [String])
     case finished(status: String, message: String, details: [String])
   }
 
-  public enum Answer: Codable, Sendable {
+  public enum Answer: Codable, Sendable, Equatable {
     case approve(Bool)
     case select(Int?)
   }
@@ -66,7 +77,8 @@ struct AgentButtonOffer {
     FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("bin/kbdcmd-agent")
   }
 
-  private let spokenText: String
+  let spokenText: String
+  private var reviewID = 0
   private let process = Process()
   private let channel: AgentPromptChannel
   private var pending: Event?
@@ -84,6 +96,7 @@ struct AgentButtonOffer {
     case .routines(let names): return names.isEmpty ? "No routines saved yet." : names.joined(separator: "\n")
     case .task(let action, _): command = action
     }
+    if let grid = AgentVoiceGrid.Command(command) { return grid.preview }
     if let action = AgentWorkspaceAction(command) { return action.preview }
     let session = try await AgentPromptSession(prompt: command, executable: installedExecutable, previewOnly: true)
     defer { session.stop() }
@@ -94,7 +107,7 @@ struct AgentButtonOffer {
 
   init(prompt: String, executable: URL, fixture: String? = nil, autoApprove: Bool = false,
        source: AgentPromptSource? = nil, numberedButtons: [String] = [], previousPID: pid_t? = nil,
-       previewOnly: Bool = false) async throws {
+       previewOnly: Bool = false, grid: AgentVoiceGrid? = nil) async throws {
     let request = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !request.isEmpty, request.utf8.count <= 2_048, !request.contains(where: \.isNewline),
       request.rangeOfCharacter(from: .controlCharacters) == nil
@@ -123,8 +136,8 @@ struct AgentButtonOffer {
       // The helper has pinned its own AX window before sending the greeting.
       // Recheck the window from shortcut-down before handing it the request.
       if let source, !source.isSameWindow(as: AgentPromptSource.capture()) { throw Failure.windowChanged }
-      let payload = AgentPromptChannel.Request(prompt: request, buttons: numberedButtons, previousPID: previousPID)
-      if numberedButtons.isEmpty && payload.previousPID == nil { try channel.send(request) }
+      let payload = AgentPromptChannel.Request(prompt: request, buttons: numberedButtons, previousPID: previousPID, grid: grid)
+      if numberedButtons.isEmpty && payload.previousPID == nil && grid == nil { try channel.send(request) }
       else { try channel.send(payload) }
     } catch {
       stop()
@@ -138,6 +151,7 @@ struct AgentButtonOffer {
     while true {
       let event = try await channel.receive(Event.self, until: deadline)
       if case .buttons = event { finished = true }
+      if case .readAloud = event { finished = true }
       if case .finished(let status, let message, let details) = event {
         finished = true
         // Keep the recognized phrase in this overlay. Do not copy it into
@@ -151,14 +165,33 @@ struct AgentButtonOffer {
         }
       }
       if cancelling && !finished { continue }
+      reviewID &+= 1
       pending = event
       return event
     }
   }
 
+  func spokenReview(for event: Event, source: AgentPromptSource?) -> SpokenReply? {
+    guard pending == event, let review = AgentSpokenReview(event, source: source) else { return nil }
+    return SpokenReply(session: self, review: review, id: reviewID)
+  }
+
+  struct SpokenReply {
+    let session: AgentPromptSession
+    let review: AgentSpokenReview
+    let id: Int
+
+    @MainActor func reply(_ speech: String, beganIn: AgentPromptSource?, nowIn: AgentPromptSource?) throws -> Bool {
+      guard id == session.reviewID else { throw Failure.interrupted }
+      guard let answer = try review.answer(speech, beganIn: beganIn, nowIn: nowIn) else { return false }
+      try session.answer(answer)
+      return true
+    }
+  }
+
   public func answer(_ reply: Answer) throws {
     switch (pending, reply) {
-    case (.approval, .approve), (.choose, .select(nil)): break
+    case (.telegramReview, .approve), (.approval, .approve), (.choose, .select(nil)): break
     case (.choose(_, let labels), .select(let index?)) where labels.indices.contains(index): break
     default: throw Failure.interrupted
     }
@@ -205,10 +238,12 @@ struct AgentButtonOffer {
   package struct Request: Codable, Sendable {
     package let prompt: String
     package let buttons: [String]
+    package let grid: AgentVoiceGrid?
 
     package let previousPID: pid_t?
 
-    init(prompt: String, buttons: [String], previousPID: pid_t? = nil) {
+    init(prompt: String, buttons: [String], previousPID: pid_t? = nil, grid: AgentVoiceGrid? = nil) {
+      self.grid = grid
       // Only a switch-back request needs this optional context. The helper
       // identifies the app independently and never interprets a PID as text.
       let back = #"(?i)\A(?:(?:hey|okay|ok),? )?(?:(?:can|could|would|will) you,? |i(?:['’]d like| want) (?:you )?to )?(?:please,? )?(?:(?:switch|go|take me) (?:back )?to (?:the |my )?(?:last|previous) (?:app|application)|switch back)[.?!]?\z"#
@@ -224,12 +259,13 @@ struct AgentButtonOffer {
         let payload = try decoder.container(keyedBy: CodingKeys.self)
         try self.init(prompt: payload.decode(String.self, forKey: .prompt),
                       buttons: payload.decode([String].self, forKey: .buttons),
-                      previousPID: payload.decodeIfPresent(pid_t.self, forKey: .previousPID))
+                      previousPID: payload.decodeIfPresent(pid_t.self, forKey: .previousPID),
+                      grid: payload.decodeIfPresent(AgentVoiceGrid.self, forKey: .grid))
       }
     }
   }
 
-  package static let version = "kbdcmd-agent/dictation/1"
+  package static let version = "kbdcmd-agent/dictation/2"
   fileprivate let reader: FileHandle
   fileprivate let writer: FileHandle
   private var buffer = Data()

@@ -14,6 +14,7 @@ public enum UIAction: String, Sendable, Codable {
   case pressFindButton = "press_find_button"
   case pressButton = "press_button"
   case expand
+  case dismissMenu = "dismiss_menu"
   case typeSearch = "type_search"
   case prepareSearch = "prepare_search"
   case submitSearch = "submit_search"

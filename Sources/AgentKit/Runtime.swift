@@ -102,7 +102,8 @@ public struct RunLimits {
         try checkTime()
         requiredForeground = nil
         let outcome = Outcome(.success, result.message, route: goal.route, calls: calls - stepCalls,
-                              partial: result.partial, items: result.items, decisions: Array(decisions.dropFirst(stepDecisions)))
+                              partial: result.partial, items: result.items, decisions: Array(decisions.dropFirst(stepDecisions)),
+                              presentation: result.presentation)
         if goals.count == 1 { return outcome }
         completed.append(outcome)
         completedGoals.append(goal.route)
@@ -135,6 +136,24 @@ public struct RunLimits {
 
   private func execute(_ command: Command, next: Command?) async throws -> Outcome {
     switch command {
+    case .telegram(let app, let request):
+      if try activity(app) != .active {
+        try await bringForward(app, for: command, approval: "Open Telegram to continue. " + request.preview)
+      }
+      let session = TelegramSession(app: app, screen: { [self] request in
+        try verifyForeground()
+        return try observe("telegram_screen") { try computer.telegram(in: app, for: request) }
+      }, approve: { [self] in try await confirm($0, target: $1, requireReview: $2) },
+        perform: { [self] in try await perform($0, action: $1) },
+        clarify: clarify, waitForChange: { [self] in
+          try charge("wait_for_results")
+          try await computer.waitForChange()
+        },
+        rewrite: rewrite, summarize: { [self] source in
+          guard let rewrite else { throw AgentError(.modelUnavailable, "A chat summary needs Apple Intelligence on this Mac.") }
+          return try await checkedSummary(source, rewrite: rewrite)
+        })
+      return try await session.run(request)
     case .useResults: throw Planner.missingSource
     case .native(let app, let goal):
       return try await resolve(goal, in: app, for: command, next: next)
@@ -386,6 +405,12 @@ public struct RunLimits {
 
   private func summarize(_ source: String, in app: AgentApp) async throws -> String {
     guard let rewrite else { throw Self.summaryUnavailable }
+    let summary = try await checkedSummary(source, rewrite: rewrite)
+    try checkSelection(source, in: app)
+    return summary
+  }
+
+  private func checkedSummary(_ source: String, rewrite: Rewrite) async throws -> String {
     let summary = try await rewrite(source, .summary)
     try checkTime()
     try EditableSelection.validate(summary)
@@ -393,7 +418,6 @@ public struct RunLimits {
     guard summary.count < source.count, SelectionEdit.protectedValues(summary).allSatisfy(values.contains) else {
       throw AgentError(.unsupported, "I couldn’t produce a shorter, reliable summary. The selection is unchanged.")
     }
-    try checkSelection(source, in: app)
     return summary
   }
 

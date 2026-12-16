@@ -28,6 +28,6 @@ data_dir="$bin_dir/kbdcmd-agent-data"
 mkdir -p "$data_dir"/{prompts,fixtures,scenarios}
 install -m 644 AgentDevelopment/prompts/{planner,page,next-step,task-plan,intent,controls,goal,section,rewrite}.txt "$data_dir/prompts/"
 install -m 644 AgentDevelopment/fixtures/*.json "$data_dir/fixtures/"
-install -m 644 AgentDevelopment/scenarios/{tasks,universal,planning,language,variations,outcomes,voice,voice-variations,daily,shortcuts,conversation}.json "$data_dir/scenarios/"
+install -m 644 AgentDevelopment/scenarios/{tasks,universal,planning,language,variations,outcomes,voice,voice-variations,daily,shortcuts,conversation,telegram}.json "$data_dir/scenarios/"
 mv -f "$staged" "$bin_dir/kbdcmd-agent"
 echo "Installed $bin_dir/kbdcmd-agent"

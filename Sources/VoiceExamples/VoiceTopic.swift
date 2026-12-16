@@ -1,10 +1,11 @@
 /// Shared by the spoken guide and Settings. Importing examples never links
 /// the planner or computer controls into the menu bar app.
 public enum VoiceTopic: String, CaseIterable, Sendable {
-  case window, editing, search, file, transcript, notes, textEdit = "TextEdit", time, math, mac
+  case window, editing, search, file, transcript, telegram, notes, textEdit = "TextEdit", time, math, mac
 
   public var title: String {
     switch self {
+    case .telegram: "Telegram"
     case .mac: "Mac and audio"
     case .notes: "Notes"
     case .textEdit: "TextEdit"
@@ -20,6 +21,7 @@ public enum VoiceTopic: String, CaseIterable, Sendable {
 
   public var hint: String {
     switch self {
+    case .telegram: "In Telegram for macOS, say “Show numbers” then “Choose number two”, or “Show grid” then “Zoom five”. Use “Approve action” for reviews. Sending takes two commands, “Send this draft” and “Confirm send”."
     case .mac: "Volume commands control the current sound output. They leave the microphone alone."
     case .notes: "For new notes, choose a local folder under On My Mac in Notes first."
     case .textEdit: "Dictated drafts open in a new, unsaved document."
@@ -35,6 +37,17 @@ public enum VoiceTopic: String, CaseIterable, Sendable {
 
   public var examples: [String] {
     switch self {
+    case .telegram:
+      ["Show my unread chats on Telegram", "Search Telegram for Alex", "Open the Design chat in Telegram",
+       "Next unread chat in Telegram", "Read the last three messages in Telegram", "Summarize this chat in Telegram",
+       "Search this chat for Friday in Telegram", "Draft a reply in Telegram saying see you soon",
+       "Open Saved Messages in Telegram", "Show numbers in Telegram",
+       "Show actions for the last message in Telegram", "Show controls matching Settings in Telegram",
+       "Pin the Design chat in Telegram", "Tell Zoe on Telegram that I am running late",
+       "Show older messages in Telegram", "Show chat info in Telegram",
+       "Open the first unread chat in Telegram", "Jump to the latest messages in Telegram",
+       "Open Telegram settings, then Privacy and Security", "Search the Design chat for Friday in Telegram",
+       "Next search result in Telegram", "Close chat search in Telegram", "Close the menu in Telegram"]
     case .mac:
       ["What’s my battery level?", "How many displays are connected?", "What’s my macOS version?",
        "What’s the volume?", "Turn the volume down", "Set volume to 30 percent", "Mute my Mac", "Unmute the speakers"]

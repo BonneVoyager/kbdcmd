@@ -51,6 +51,8 @@ To [speak a command](AgentDevelopment/README.md#speak-a-command), install the ma
 
 Try **“Preview open Notes and TextEdit side by side”** to see a plan without running it. Save a frequent command under **Voice commands → Manage…** and say **“Run writing setup”** using the name you chose. Leave auto-approval off while trying speech recognition. Replacing selected text always needs review.
 
+For [Telegram voice control](AgentDevelopment/Telegram.md), start with **“Show Telegram commands”** or **“Show numbers”** in the native Mac app. Say **“Choose number two”** to use an offered control. Try **“Read the last two messages”** or **“Draft a reply saying see you Friday”**. Review the chat and text before saying **“Approve action”**. Sending requires a new request, **“Send this draft”**, followed by a separate **“Confirm send”**. Each phrase uses Control + Shift + Space.
+
 Try the [daily voice walkthrough](AgentDevelopment/README.md#a-daily-voice-trial) for notes, Finder, editing, quick answers and timers. The [trial log](doc/agent-daily-use.md) records where speech recognition and app controls can go wrong.
 
 The [agent development guide](AgentDevelopment/README.md) covers a separate local Swift CLI. Start with a simulation that leaves your apps untouched.
@@ -72,7 +74,7 @@ make agent
 
 For [multi-step tasks](AgentDevelopment/README.md#plan-a-task-across-apps), join up to six goals with `then` or describe a supported outcome to Apple Intelligence. Preview the order with `--dry-run`. A failed step stops the task and leaves earlier changes in place.
 
-Opening built-in apps and inspecting controls run without a prompt. Third-party launches, reading a named field, changing controls, writes and web actions ask for approval by default. Use [`--auto-approve`](AgentDevelopment/README.md#choose-when-to-confirm) for a trusted request to skip those prompts for that run. macOS permissions, target checks and verification still apply.
+Opening built-in apps and inspecting controls run without a prompt. Third-party launches, reading a named field, changing controls, writes and web actions ask for approval by default. Use [`--auto-approve`](AgentDevelopment/README.md#choose-when-to-confirm) for a trusted request to skip those prompts for that run. Selection edits and protected Telegram actions still need review. macOS permissions, target checks and verification still apply.
 
 You can [describe an outcome](AgentDevelopment/README.md#describe-an-outcome) without knowing the exact control label. Try `.build/debug/kbdcmd-agent --fixture folio --trace "Enable ligatures in Aster Folio."` with Apple Intelligence available. The agent can discover a relevant section, expand it and verify the resulting switch. The simulated app is defined entirely in JSON.
 

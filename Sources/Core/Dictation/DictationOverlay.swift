@@ -38,10 +38,13 @@ final class DictationOverlayController: @unchecked Sendable {
   private var panel: NSPanel?
   private var pendingTranscript: String?
   private var buttonOffer: AgentButtonOffer?
+  private var playback: AgentMessagePlayback?
+
+  var isReadingMessages: Bool { playback != nil }
 
   var isReviewingAgent: Bool {
     switch model.phase {
-    case .agent(.response(.approval)), .agent(.response(.choose)): true
+    case .agent(.response(.approval)), .agent(.response(.telegramReview)), .agent(.response(.choose)): true
     default: false
     }
   }
@@ -68,6 +71,8 @@ final class DictationOverlayController: @unchecked Sendable {
   }
 
   func hide() {
+    playback?.stop()
+    playback = nil
     pendingTranscript = nil
     buttonOffer = nil
     model.cancelAgent = nil
@@ -102,7 +107,14 @@ final class DictationOverlayController: @unchecked Sendable {
     }
     model.phase = .agent(state)
     present(interactive: true)
-    if case .response(.buttons(_, let labels)) = state, let source {
+    if case .response(.readAloud(_, let lines)) = state {
+      let reader = AgentMessagePlayback()
+      playback = reader
+      reader.play(lines) { [weak self] in
+        if let self, self.model.sessionID == id { self.hide() }
+      }
+    }
+    if case .response(.buttons(_, let labels, _)) = state, let source {
       buttonOffer = AgentButtonOffer(source: source, labels: labels)
       DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(AgentButtonOffer.lifetime)) { [weak self] in
         guard let self, self.model.sessionID == id else { return }

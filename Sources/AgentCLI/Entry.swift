@@ -72,7 +72,7 @@ struct Runner {
         do {
           let request = try await channel.receive(AgentPromptChannel.Request.self, until: .now.advanced(by: RunLimits().task))
           outcome = await runTask(request.prompt, model: model, fixture: fixture, captured: captured,
-                                  channel: channel, numberedButtons: request.buttons, previousPID: request.previousPID)
+                                  channel: channel, numberedButtons: request.buttons, previousPID: request.previousPID, grid: request.grid)
         } catch is CancellationError {
           // Escape can arrive after the handshake but before the prompt is read.
           outcome = Outcome(.cancelled, "Cancelled.")
@@ -153,7 +153,7 @@ struct Runner {
 
   func runTask(_ request: String, model: LocalPlanner?, fixture: FixtureWorkspace?, captured: MacComputer? = nil,
                channel: AgentPromptChannel? = nil, numberedButtons: [String] = [], previousPID: pid_t? = nil,
-               simulatedSpeech: Bool = false,
+               grid: AgentVoiceGrid? = nil, simulatedSpeech: Bool = false,
                approveSimulation: Bool = true, onSuggestion: @escaping (Route) -> Void = { _ in }) async -> Outcome {
     let worker = Task { @MainActor in
       do {
@@ -182,12 +182,24 @@ struct Runner {
         // labelled example only in its read-only preview. Never invent a
         // target for a real request, a captured window, or a fixture.
         let example = options.dryRun && options.dictation && fixture == nil && captured == nil
-        let plan = try await Planner.plan(request, model: model, forceModel: options.planner == .apple,
-                                          dictated: dictated, foreground: example ? .textEdit : foreground,
-                                          previousApplication: fixture == nil ? captured?.capturePrevious(previousPID) : nil,
-                                          additionalApps: additionalApps, numberedButtons: numberedButtons) { route in
-          onSuggestion(route)
-          if options.trace { diagnostic("[agent] model suggested \(route.rawValue)") }
+        let plan: Plan
+        if let command = AgentVoiceGrid.Command(request) {
+          if options.dryRun { return Outcome(.preview, command.preview, route: .workspace) }
+          guard dictated, let grid, case .select(let number, let action) = command,
+                let cell = grid.cell(number), let gesture = TelegramRequest.CellAction(rawValue: action.rawValue) else {
+            throw AgentError(.unsupported, "Keep Telegram in front and say “Show grid” using Control Shift Space.")
+          }
+          plan = try Planner.telegramCell(gesture, point: CGPoint(x: cell.midX, y: cell.midY),
+                                          window: grid.window, foreground: foreground)
+        } else {
+          guard grid == nil else { throw AgentError.stale }
+          plan = try await Planner.plan(request, model: model, forceModel: options.planner == .apple,
+                                        dictated: dictated, foreground: example ? .textEdit : foreground,
+                                        previousApplication: fixture == nil ? captured?.capturePrevious(previousPID) : nil,
+                                        additionalApps: additionalApps, numberedButtons: numberedButtons) { route in
+            onSuggestion(route)
+            if options.trace { diagnostic("[agent] model suggested \(route.rawValue)") }
+          }
         }
         if options.trace { diagnostic("[agent] route \(plan.command.route.rawValue)") }
         if options.dryRun {
@@ -202,7 +214,16 @@ struct Runner {
         let clarify: AgentRuntime.Clarification?
         if let channel {
           approve = { preview, target in
-            let answer = try await channel.ask(.approval(target: target, preview: preview))
+            let review: AgentPromptSession.Event
+            switch plan.command {
+            case .telegram(_, let request):
+              review = .telegramReview(target: target, preview: preview, purpose: request == .sendDraft ? .send : .action)
+            case .open(let app) where app.isTelegram:
+              review = .telegramReview(target: target, preview: preview, purpose: .launch)
+            default:
+              review = .approval(target: target, preview: preview)
+            }
+            let answer = try await channel.ask(review)
             guard case .approve(let approved) = answer else { return false }
             return approved
           }
@@ -222,7 +243,7 @@ struct Runner {
             diagnostic("Return to this terminal to review each action that needs approval.")
           }
           approve = Self.confirm
-          clarify = Self.canConfirm ? Self.chooseSearchBox : nil
+          clarify = Self.canConfirm ? Self.chooseTarget : nil
         }
         let stepPlanner = options.planner == .apple || plan.isInferred ? model : nil
         // Simulations can never fall through to the user's real meetings.
@@ -265,7 +286,7 @@ struct Runner {
     return try await ApplePlanner(instructions: prompt).revise(text, mode: mode)
   }
 
-  private static let approvalGuidance = "Review this request in an interactive terminal, or use --auto-approve for a trusted task."
+  private static let approvalGuidance = "Review this request in an interactive terminal. Protected actions always require confirmation."
 
   private static func confirm(_ preview: String, target: String) async throws -> Bool {
     guard canConfirm else { throw AgentError(.approvalRequired, approvalGuidance) }
@@ -276,9 +297,9 @@ struct Runner {
     return try await answer() == "yes"
   }
 
-  private static func chooseSearchBox(_ target: String, labels: [String]) async throws -> Int? {
+  private static func chooseTarget(_ target: String, labels: [String]) async throws -> Int? {
     diagnostic("\nTarget  \(TerminalText.quoteField(target))")
-    diagnostic("Which search box should I use?")
+    diagnostic(target.hasPrefix("Telegram · ") ? "Which chat should I open?" : "Which search box should I use?")
     for (index, label) in labels.enumerated() {
       diagnostic("  \(index + 1). \(TerminalText.quoteField(label))")
     }
@@ -297,6 +318,17 @@ struct Runner {
 
 private extension AgentPromptChannel {
   func finish(_ outcome: Outcome) throws {
+    if outcome.status == .success, outcome.route == .telegram, case .readAloud = outcome.presentation {
+      try send(AgentPromptSession.Event.readAloud(title: TerminalText.escapeControls(outcome.message),
+                                                   lines: outcome.items.map(TerminalText.escapeControls)))
+      return
+    }
+    if outcome.status == .success, !outcome.items.isEmpty,
+       case .telegramChoices(let frames, let chats) = outcome.presentation {
+      let labels = chats ? outcome.items.map { "Chat · " + $0 } : outcome.items
+      try send(AgentPromptSession.Event.buttons(title: outcome.message, labels: labels, telegramFrames: frames))
+      return
+    }
     if outcome.status == .success, outcome.route == .listButtons, !outcome.items.isEmpty {
       try send(AgentPromptSession.Event.buttons(title: outcome.message, labels: outcome.items))
       return
